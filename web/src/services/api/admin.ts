@@ -245,6 +245,7 @@ export type AdminPublicModelChannelInfo = {
 };
 
 export type AdminPublicSettings = {
+    homepage?: import("@/lib/homepage").HomepageSettings;
     modelChannel: AdminPublicModelChannelSettings;
     auth: {
         allowRegister: boolean;

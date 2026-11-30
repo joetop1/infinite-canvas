@@ -138,9 +138,26 @@ type PublicModelChannelInfo struct {
 
 // PublicSetting 公开配置。
 type PublicSetting struct {
+	Homepage     *HomepageSetting          `json:"homepage,omitempty"`
 	ModelChannel PublicModelChannelSetting `json:"modelChannel"`
 	Auth         PublicAuthSetting         `json:"auth"`
 	Storage      PublicStorageSetting      `json:"storage"`
+}
+
+// HomepageSetting 保存首页展示内容，空指针沿用上游默认内容。
+type HomepageSetting struct {
+	Banners     []HomepageBanner `json:"banners"`
+	Title       string           `json:"title"`
+	Description string           `json:"description"`
+	ButtonText  string           `json:"buttonText"`
+	ButtonURL   string           `json:"buttonUrl"`
+}
+
+type HomepageBanner struct {
+	ImageURL string `json:"imageUrl"`
+	VideoURL string `json:"videoUrl"`
+	LinkURL  string `json:"linkUrl"`
+	Alt      string `json:"alt"`
 }
 
 type PublicStorageSetting struct {

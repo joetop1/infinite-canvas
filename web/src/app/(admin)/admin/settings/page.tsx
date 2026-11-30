@@ -10,6 +10,8 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
+import { resolveHomepage } from "@/lib/homepage";
+import { HomepageSettingsFields } from "./components/homepage-settings-fields";
 import { ChannelModelSelectorModal } from "@/components/channel-model-selector-modal";
 import { videoResolutionOptions } from "@/components/video-settings-panel";
 import type { WorkflowChannelSettings } from "@/components/workflow/workflow-channel-pane";
@@ -39,6 +41,7 @@ const jsonEditorTheme = EditorView.theme({
 
 const emptySettings: AdminSettings = {
     public: {
+        homepage: resolveHomepage(),
         modelChannel: {
             availableModels: [],
             availableWorkflows: [],
@@ -447,6 +450,7 @@ export default function AdminSettingsPage() {
                     {activeTab === "public" ? (
                         activeMode === "visual" ? (
                             <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false}>
+                                <HomepageSettingsFields />
                                 <Row gutter={16}>
                                     <Col span={24}>
                                         <Form.Item name={["public", "modelChannel", "availableModels"]} label="系统可用模型(请先在私有配置里配置渠道)" extra="可选项来自已启用渠道中选择的模型，最终开放哪些模型由这里勾选决定">
@@ -1188,6 +1192,7 @@ function normalizeSettings(settings: Partial<AdminSettings> = {}): AdminSettings
 function normalizePublicSetting(setting: Partial<AdminSettings["public"]> = {}): AdminSettings["public"] {
     return {
         ...emptySettings.public,
+        homepage: resolveHomepage(setting.homepage),
         modelChannel: {
             ...emptySettings.public.modelChannel,
             ...(setting.modelChannel || {}),

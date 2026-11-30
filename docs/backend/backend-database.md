@@ -398,6 +398,7 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | --- | --- | --- |
 | `modelChannel` | object | 模型渠道公开配置组 |
 | `auth` | object | 公开登录配置 |
+| `homepage` | object | 首页内容：`banners` 按数组顺序保存 `imageUrl`、`videoUrl`、`linkUrl`、`alt`；`title`、`description`、`buttonText`、`buttonUrl` 为介绍区文案与按钮。未配置时前端沿用上游内容；空轮播数组隐藏轮播，空按钮文字或地址隐藏按钮。保存时只允许 HTTP(S) 或站内绝对路径。 |
 
 `modelChannel` 当前字段：
 

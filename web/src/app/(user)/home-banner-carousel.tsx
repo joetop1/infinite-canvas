@@ -6,12 +6,8 @@ import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-export type HomeBanner = {
-    imageUrl: string;
-    videoUrl?: string;
-    linkUrl?: string;
-    alt: string;
-};
+import type { HomeBanner } from "@/lib/homepage";
+export type { HomeBanner } from "@/lib/homepage";
 
 const BANNER_WIDTH = "min(calc(100vw - 2rem), clamp(420px, 34vw, 520px))";
 const SIDE_BANNER_WIDTH = "min(calc(94vw - 1.88rem), clamp(394.8px, 31.96vw, 488.8px))";
