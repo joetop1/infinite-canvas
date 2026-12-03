@@ -141,6 +141,13 @@ func TestModelProtocolRequestGoldens(t *testing.T) {
 			body:    `{"prompt":"scene","image":"https://direct-reference.invalid/run/image/0"}`,
 			uploads: `{"image":{"url":"https://upstream.invalid/v1/files","fileField":"content","responsePaths":["urls.get","url"]}}`,
 		},
+		{
+			name: "apimart audio and video upload metadata", protocol: "apimart", model: "magi-2",
+			url:     "https://upstream.invalid/v1/videos/generations",
+			body:    `{"prompt":"scene","video_reference[]":["https://direct-reference.invalid/run/video/0"],"audio_reference[]":["https://direct-reference.invalid/run/audio/0"]}`,
+			want:    `{"model":"magi-2","prompt":"scene","resolution":"1080p","video_urls":["https://direct-reference.invalid/run/video/0"],"audio_urls":["https://direct-reference.invalid/run/audio/0"]}`,
+			uploads: `{"audio":{"url":"https://upstream.invalid/v1/uploads/audios","fileField":"file","responsePaths":["url"]},"video":{"url":"https://upstream.invalid/v1/uploads/videos","fileField":"file","responsePaths":["url"]}}`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -227,7 +234,6 @@ func TestModelProtocolDirectSecurityContract(t *testing.T) {
 		{"unsupported protocol", "openai", "", "model", "", map[string]any{"prompt": "scene"}, "当前渠道不支持本地复用后端转译"},
 		{"kie required input", "kie", "", "kling-3.0-omni/image-to-video", "", map[string]any{"prompt": "scene"}, "KIE required input missing: image_urls"},
 		{"apimart required input", "apimart", "", "kling-v2-6-motion-control", "", map[string]any{"prompt": "scene"}, "motion-control 模型缺少参考图和参考视频"},
-		{"apimart video marker", "apimart", "", "doubao-seedance-2", "", map[string]any{"video_reference": []any{"https://direct-reference.invalid/run/video/0"}}, "APIMart 本地视频和音频参考暂不支持直传，请使用公网媒体地址"},
 		{"fal missing model path", "fal", "", "?image_size=landscape_16_9", "/images/generations", map[string]any{"prompt": "scene"}, "缺少 Fal 模型路径，请在模型名中填写如 fal-ai/flux/dev"},
 		{"fal rejects audio reference", "fal", "", "fal-ai/veo3", "/videos", map[string]any{"prompt": "scene", "audio_reference[]": []any{"https://direct-reference.invalid/run/audio/0"}}, "Fal 渠道暂不支持参考音频，请改用参考图片或参考视频"},
 		{"fal edit needs reference", "fal", "", "fal-ai/flux-pro/kontext", "/images/edits", map[string]any{"prompt": "scene"}, "Fal 图片编辑需要至少一张参考图"},

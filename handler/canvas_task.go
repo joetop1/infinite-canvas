@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"image"
@@ -720,6 +721,9 @@ func collectImageCandidates(value any, depth int, includeChatImages bool) []stri
 		}
 		return result
 	case map[string]any:
+		if thought, _ := typed["thought"].(bool); thought && typed["inlineData"] != nil {
+			return nil
+		}
 		keys := []string{"url", "b64_json", "partial_image_b64", "image_url", "image", "image_data", "base64", "inlineData", "parts", "content", "candidates", "result", "response", "data", "output"}
 		if includeChatImages {
 			keys = append(keys, "choices", "message", "images")
@@ -748,8 +752,8 @@ func imageCandidateBytes(value string) ([]byte, string, error) {
 			return nil, "", err
 		}
 		mimeType := response.Header.Get("Content-Type")
-		if mimeType == "" {
-			mimeType = http.DetectContentType(data)
+		if !strings.HasPrefix(mimeType, "image/") {
+			mimeType = generatedImageMIME(data)
 		}
 		return data, strings.Split(mimeType, ";")[0], nil
 	}
@@ -766,7 +770,20 @@ func imageCandidateBytes(value string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	return data, http.DetectContentType(data), nil
+	return data, generatedImageMIME(data), nil
+}
+
+func generatedImageMIME(data []byte) string {
+	mimeType := http.DetectContentType(data)
+	if strings.HasPrefix(mimeType, "text/") {
+		var root struct {
+			XMLName xml.Name `xml:"http://www.w3.org/2000/svg svg"`
+		}
+		if xml.Unmarshal(data, &root) == nil {
+			return "image/svg+xml"
+		}
+	}
+	return mimeType
 }
 
 func imageSize(data []byte) (int, int) {

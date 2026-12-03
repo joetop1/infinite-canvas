@@ -11,7 +11,7 @@ import { getAutoDLCapabilities, isAutoDLConfig, normalizeAutoDLDuration } from "
 import { isMiniMaxH3Config } from "@/lib/minimax-video";
 import { boolConfig, isSeedanceFastOrMiniModel, isSeedanceVideoModel, normalizeSeedanceRatio, normalizeSeedanceResolution, seedancePixelLabel, seedanceRatioOptions, seedanceResolutionOptions } from "@/lib/seedance-video";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { COGVIDEOX3_DURATIONS, isAgnesVideoV25Model, isCogVideoX3Model, modelKey, supportsVideoAudioGeneration, videoDurationOptionsForModel, videoModelProfile } from "@/lib/video-model-capabilities";
+import { COGVIDEOX3_DURATIONS, isAgnesVideoV25Model, isCogVideoX3Model, modelKey, SEEDANCE_25_FLASH, supportsVideoAudioGeneration, videoDurationOptionsForModel, videoModelProfile } from "@/lib/video-model-capabilities";
 import { grokVideoModeOptions, isAPIMartKlingV26Config, isAPIMartKlingV3Config, isKIEGrokVideoModel, isKIEKlingV3Config, klingV26DurationOptions, klingV26ModeOptions, klingV26RatioLabels, klingV26RatioOptions, klingV3DurationOptions, klingV3ModeOptions, normalizeKlingV26Ratio } from "@/services/api/protocols/kling-models";
 import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
 
@@ -57,8 +57,20 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
     if (isAPIMartKlingV26Config(config, modelName || config.model || config.videoModel) || isAPIMartKlingV3Config(config, modelName || config.model || config.videoModel) || isKIEKlingV3Config(config, modelName || config.model || config.videoModel)) {
         return <KlingV26VideoSettingsPanel config={config} modelName={modelName} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} hideNegativePrompt={hideNegativePrompt} visualOnly={visualOnly} />;
     }
+    const generationMode = (
+        <SettingGroup title="生成模式" color={theme.node.muted}>
+            <div className="grid grid-cols-2 gap-2.5">
+                <OptionPill selected={config.videoMode !== "draft"} theme={theme} onClick={() => onConfigChange("videoMode", "normal")}>
+                    默认
+                </OptionPill>
+                <OptionPill selected={config.videoMode === "draft"} theme={theme} onClick={() => { onConfigChange("videoMode", "draft"); onConfigChange("vquality", "480p"); }}>
+                    样片
+                </OptionPill>
+            </div>
+        </SettingGroup>
+    );
     if (!autodl && isSeedanceVideoModel(model)) {
-        return <SeedanceVideoSettingsPanel config={config} modelName={modelName} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} visualOnly={visualOnly} />;
+        return <SeedanceVideoSettingsPanel generationMode={generationMode} config={config} modelName={modelName} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} visualOnly={visualOnly} />;
     }
 
     const grokMode = config.videoMode === "fun" || config.videoMode === "spicy" ? config.videoMode : "normal";
@@ -76,11 +88,14 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
                     ? COGVIDEOX3_DURATIONS.map(Number)
                     : profile?.durationOptions?.map(Number) || (profile ? durationRange(profile.minSeconds, profile.maxSeconds) : videoDurationOptionsForModel(model) || defaultDurationOptions);
     const size = normalizeVideoSizeValue(config.size);
+    const zoe = !autodl && modelKey(model) === "apimart-zoe";
+    const zoeDraft = zoe && config.videoMode === "draft";
     const dimensions = readSizeDimensions(size);
-    const resolution = normalizeVideoResolutionValue(config.vquality);
+    const resolution = zoeDraft ? "480" : normalizeVideoResolutionValue(config.vquality);
     const audioGenerationEnabled = profile?.audioToggle ?? profile?.supportsAudio ?? supportsVideoAudioGeneration(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
     const updateResolution = (value: string) => {
+        if (zoeDraft) return;
         const nextResolution = normalizeVideoResolutionValue(value);
         onConfigChange("vquality", nextResolution);
         onConfigChange("size", videoSizeForResolution(nextResolution, config.size));
@@ -105,6 +120,7 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">视频设置</div> : null}
+                {zoe ? generationMode : null}
                 {!visualOnly && isKIEGrokVideoModel(config, model) ? (
                     <SettingGroup title="模式选择" color={theme.node.muted}>
                         <div className="grid grid-cols-3 gap-2.5">
@@ -118,12 +134,12 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
                 ) : null}
                 <SettingGroup title="清晰度" color={theme.node.muted}>
                     <div className="grid grid-cols-3 gap-2.5">
-                        {(profile ? videoResolutionOptions.filter((item) => profile.resolutions.includes(item.value)) : resolutionButtonOptions).map((item) => (
-                            <OptionPill key={item.value} selected={resolution === item.value} theme={theme} onClick={() => updateResolution(item.value)}>
+                        {(zoeDraft ? videoResolutionOptions.slice(0, 3) : profile ? videoResolutionOptions.filter((item) => profile.resolutions.includes(item.value)) : resolutionButtonOptions).map((item) => (
+                            <OptionPill key={item.value} selected={resolution === item.value} disabled={zoeDraft && item.value !== "480"} theme={theme} onClick={() => updateResolution(item.value)}>
                                 {item.label}
                             </OptionPill>
                         ))}
-                        {profile ? null : <ResolutionInput value={resolution} theme={theme} onChange={updateResolution} />}
+                        {profile || zoeDraft ? null : <ResolutionInput value={resolution} theme={theme} onChange={updateResolution} />}
                     </div>
                 </SettingGroup>
                 <SettingGroup title="尺寸" color={theme.node.muted}>
@@ -274,14 +290,18 @@ function ContractVideoSettings({ config, contract, onConfigChange, theme, showTi
     </div></ImageSettingsTheme>;
 }
 
-function SeedanceVideoSettingsPanel({ config, modelName, onConfigChange, theme, showTitle, className, visualOnly }: VideoSettingsPanelProps) {
+function SeedanceVideoSettingsPanel({ config, modelName, onConfigChange, theme, showTitle, className, visualOnly, generationMode }: VideoSettingsPanelProps & { generationMode: ReactNode }) {
     const model = modelName || config.model || config.videoModel;
     const modelId = modelKey(model);
+    const seedance25 = modelId.includes("seedance-2-5") || modelId.includes("seedance2-5") || modelId.includes("sd2-5");
+    const supportsDraft = seedance25 && !SEEDANCE_25_FLASH.test(modelId);
     const seedance20 = (modelId.includes("seedance-2-0") || modelId.includes("seedance2-0") || modelId === "bytedance-seedance-2") && !isSeedanceFastOrMiniModel(model);
     const profile = videoModelProfile(model, channelProtocolForConfig({ ...config, model, videoModel: model }), modelMetadataForConfig(config, model));
-    const resolution = seedance20 ? normalizeVideoResolutionValue(config.vquality) : normalizeSeedanceResolution(config.vquality, model);
+    const draft = supportsDraft && config.videoMode === "draft";
+    const editableResolution = (seedance20 || seedance25) && !draft;
+    const resolution = draft ? "480p" : editableResolution ? normalizeVideoResolutionValue(config.vquality) : normalizeSeedanceResolution(config.vquality, model);
     const ratio = normalizeSeedanceRatio(config.size);
-    const maxSeconds = (modelId.includes("seedance-2-5") || modelId.includes("seedance2-5") || modelId.includes("sd2-5")) ? 30 : 15;
+    const maxSeconds = seedance25 ? 30 : 15;
     const watermark = boolConfig(config.videoWatermark, false);
     const audioGenerationEnabled = profile?.audioToggle ?? profile?.supportsAudio ?? supportsVideoAudioGeneration(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
@@ -290,17 +310,18 @@ function SeedanceVideoSettingsPanel({ config, modelName, onConfigChange, theme, 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">视频设置</div> : null}
+                {supportsDraft ? generationMode : null}
                 <SettingGroup title="分辨率" color={theme.node.muted}>
                     <div className="grid grid-cols-3 gap-2.5">
-                        {(profile ? seedanceResolutionOptions.filter((item) => profile.resolutions.includes(item.value.replace("p", ""))) : seedance20 ? resolutionButtonOptions : seedanceResolutionOptions).map((item) => {
-                            const disabled = item.value === "1080p" && isSeedanceFastOrMiniModel(model);
+                        {(draft ? seedanceResolutionOptions : profile ? seedanceResolutionOptions.filter((item) => profile.resolutions.includes(item.value.replace("p", ""))) : editableResolution ? resolutionButtonOptions : seedanceResolutionOptions).map((item) => {
+                            const disabled = (draft && item.value !== "480p") || (item.value === "1080p" && isSeedanceFastOrMiniModel(model));
                             return (
                                 <OptionPill key={item.value} selected={resolution === item.value} disabled={disabled} theme={theme} onClick={() => onConfigChange("vquality", item.value)}>
                                     {item.label}
                                 </OptionPill>
                             );
                         })}
-                        {seedance20 && !profile ? <ResolutionInput value={resolution} theme={theme} onChange={(value) => onConfigChange("vquality", value)} /> : null}
+                        {editableResolution && !profile ? <ResolutionInput value={resolution} theme={theme} onChange={(value) => onConfigChange("vquality", value)} /> : null}
                     </div>
                     {isSeedanceFastOrMiniModel(model) ? <div className="text-[11px] leading-4 opacity-55">fast / mini 模型不支持 1080p，会自动使用 720p。</div> : null}
                 </SettingGroup>
