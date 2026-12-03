@@ -5,6 +5,8 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+- v0.8.5-custom.1: Upstream v0.8.5 merged with upstream features and layout prioritized: image output formats, reference sorting, copy configuration, Agent/Codex video analysis, Seedance 2.5 draft-to-final and translation, reasoning display, context usage/compaction, options and Skill loading, clipboard/group/reference fixes, Gemini thought-image filtering, global audio defaults and Grok2API URL handling. Retained homepage administration, Casdoor, media contracts, video editing/trimming, director persistence, scoped media delivery and task idempotency/cancellation/backoff. Draft continuation skips obsolete reference checks; reasoning_content is still returned to the model. Analysis uses upstream minimal FFmpeg, trimming uses complete FFmpeg/FFprobe. Frontend/backend production builds passed; frontend skips type validation. Manual acceptance required for all listed features, existing projects, authentication, storage and billing; no automated tests or paid generation run.
+
 - v0.8.4-custom.2：首页内容接入系统设置 → 公开配置 → 首页内容；可新增／删除／上下排序轮播，编辑图片、视频、跳转链接、说明和介绍区标题／文案／按钮。继续使用上游轮播、视频弹窗、首页布局和提示词数据；旧配置沿用原内容，空数组隐藏轮播，按钮留空隐藏。后台保存校验链接协议，设置存入现有数据库并由公开配置下发；刷新首页生效，无需重复打包。前后端生产构建通过（前端配置跳过类型检查）；待验收可视化与 JSON 往返、排序、0／1／多项轮播、非法地址、视频优先、未登录首页、浅深色与手机布局；未运行自动测试或付费生成。
 
 - v0.8.4-custom.1：优先合并上游 v0.8.4：COS／OSS 与 Bucket 地址模式、用户主动选择的匿名公网临时上传（7 天）、图片／音频任务插入、MySQL 字段与任务大内容保存、系统提示词、图片响应／重复入库、历史同步、查询重置及连线按需渲染。保留 Casdoor、模型规范、视频编辑、导演台持久化和任务幂等／停止／退避；Casdoor 随上游移除未使用的邀请码字段，存储签名读取衔接 Bucket 子域名模式。视频轮询保留提交响应以免旧响应被清空，跳过请求正文和工作流正文读取，并沿用上游按字段更新。前后端生产构建通过（前端配置跳过类型检查）；需人工验收 SQLite／MySQL 启动、存储配置、旧画布与上述全部功能；未运行自动测试或付费生成。

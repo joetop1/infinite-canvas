@@ -5,6 +5,8 @@ description: 当前项目后续值得处理的事项
 
 # TODO
 
+- v0.8.5 integration is recorded in pending-test; keep prioritizing upstream UI/features and manually verify the retained custom integrations.
+
 - 首页内容后台编辑已移入 pending-test，需验收发布后保存和首页展示；继续优先沿用上游布局与交互。
 
 本文档用来记录当前项目后续比较值得处理的事项。
