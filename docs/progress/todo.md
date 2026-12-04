@@ -5,7 +5,7 @@ description: 当前项目后续值得处理的事项
 
 # TODO
 
-- Casdoor 固定套餐自动充值已移入 pending-test，需实际 Casdoor 权限与支付验收；退款／拒付、优惠套餐、兑换码和已有本地账号绑定仍待单独设计。
+- Casdoor Stripe 后台补核和官方回跳修复已移入 pending-test，需新订单实付及关闭付款页后的自动到账验收；退款／拒付、优惠套餐、兑换码和已有本地账号绑定仍待单独设计。
 
 - v0.8.5 integration is recorded in pending-test; keep prioritizing upstream UI/features and manually verify the retained custom integrations.
 

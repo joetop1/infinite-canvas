@@ -22,6 +22,7 @@ func main() {
 	}
 	service.StartPromptSyncScheduler()
 	service.StartCanvasProjectCleanupScheduler()
+	service.StartRechargeSyncScheduler()
 	handler.StartVideoTaskPoller()
 	service.WakeComfyBridgePoller()
 	go func() {

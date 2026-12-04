@@ -5,6 +5,8 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+- v0.8.5-custom.3：修复 Stripe 返回 Canvas 时 Casdoor 付款仍为 Created 的断点。后台每轮间隔 30 秒分页补核 Stripe 付款，调用官方 notify-payment 前验证套餐及付款人，再重新读取确认 Paid 并沿用原子入账。本人核对同样可同步 Created；保留上游布局和所有功能。针对性测试通过：未付款不入账、跨账号／错误金额／Dummy 拒绝同步、后台无回跳补核、重复定时核对／通知／本人核对仅一次入账；并发及回滚测试通过。部署后需用一笔新的 1 美元付款验收官方结果页、关闭页面后的自动到账及线上查询权限。旧订单已 Paid 且已到账，不能替代新订单验收。
+
 - v0.8.5-custom.2：新增默认关闭的 Casdoor 固定套餐充值。后台私有配置设置组织、查询凭据、通知密钥和套餐；头像菜单新增充值页、购买链接、返回核对、本人补单及记录。通知认证后服务端重新查询付款状态、商品、币种、实付金额、启用时间及 OIDC 身份，不按邮箱合并。入账凭据、余额、流水同事务，重复通知仅入账一次。针对性测试已验证并发去重、事务回滚、禁用账号、金额精度、套餐不可改和密钥隐藏。前后端生产构建通过（前端跳过类型检查）。仍需实际 Casdoor 版本、查询权限、Webhook、返回地址、通知重试及真实小额付款验收；未发起真实付款。退款／拒付扣回、优惠金额、组合商品、兑换码及本地账号绑定未实现。配置说明见 docs/backend/casdoor-recharge.md。
 
 - v0.8.5-custom.1: Upstream v0.8.5 merged with upstream features and layout prioritized: image output formats, reference sorting, copy configuration, Agent/Codex video analysis, Seedance 2.5 draft-to-final and translation, reasoning display, context usage/compaction, options and Skill loading, clipboard/group/reference fixes, Gemini thought-image filtering, global audio defaults and Grok2API URL handling. Retained homepage administration, Casdoor, media contracts, video editing/trimming, director persistence, scoped media delivery and task idempotency/cancellation/backoff. Draft continuation skips obsolete reference checks; reasoning_content is still returned to the model. Analysis uses upstream minimal FFmpeg, trimming uses complete FFmpeg/FFprobe. Frontend/backend production builds passed; frontend skips type validation. Manual acceptance required for all listed features, existing projects, authentication, storage and billing; no automated tests or paid generation run.

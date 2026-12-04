@@ -100,13 +100,17 @@ type rechargePayment struct {
 }
 
 func casdoorRead(ctx context.Context, settings model.Settings, resource, id string, target any) error {
+	return casdoorRequest(ctx, settings, http.MethodGet, resource, url.Values{"id": {id}}, target)
+}
+
+func casdoorRequest(ctx context.Context, settings model.Settings, method, resource string, query url.Values, target any) error {
 	base, err := casdoorURL(settings.Private.Auth.Casdoor.Issuer)
 	if err != nil {
 		return err
 	}
 	base.Path = strings.TrimRight(base.Path, "/") + "/api/" + resource
-	base.RawQuery = url.Values{"id": {id}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
+	base.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, method, base.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -117,7 +121,7 @@ func casdoorRead(ctx context.Context, settings model.Settings, resource, id stri
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return rechargeError("Casdoor 查询失败，请检查查询凭据和只读权限")
+		return rechargeError("Casdoor 查询失败，请检查查询凭据和权限")
 	}
 	var body struct {
 		Status string          `json:"status"`
@@ -152,6 +156,10 @@ func paymentMinor(value json.Number) (int64, error) {
 
 // Only server-fetched Paid payments can reach the atomic credit operation.
 func SettleCasdoorPayment(ctx context.Context, paymentID, expectedUser string) (model.RechargeReceipt, error) {
+	return settleCasdoorPayment(ctx, paymentID, expectedUser, true)
+}
+
+func settleCasdoorPayment(ctx context.Context, paymentID, expectedUser string, syncPending bool) (model.RechargeReceipt, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {
 		return model.RechargeReceipt{}, err
@@ -178,7 +186,7 @@ func SettleCasdoorPayment(ctx context.Context, paymentID, expectedUser string) (
 	if err := casdoorRead(ctx, settings, "get-payment", paymentID, &payment); err != nil {
 		return model.RechargeReceipt{}, err
 	}
-	if payment.Owner != s.Organization || payment.Name != parts[1] || payment.State != "Paid" || strings.EqualFold(payment.Type, "Dummy") {
+	if payment.Owner != s.Organization || payment.Name != parts[1] || strings.EqualFold(payment.Type, "Dummy") {
 		return model.RechargeReceipt{}, rechargeError("交易尚未支付成功，或属于不支持的模拟支付")
 	}
 	if len(payment.Products) != 1 {
@@ -227,6 +235,18 @@ func SettleCasdoorPayment(ctx context.Context, paymentID, expectedUser string) (
 	}
 	if expectedUser != "" && user.ID != expectedUser {
 		return model.RechargeReceipt{}, rechargeError("交易不属于当前画布账号，请使用付款时的 Casdoor 账号登录")
+	}
+	// Only synchronize an eligible Stripe payment after verifying its package and payer.
+	// Casdoor re-queries Stripe; this endpoint never creates or charges a payment.
+	if syncPending && payment.State == "Created" && payment.Type == "Stripe" {
+		var updated rechargePayment
+		if err := casdoorRequest(ctx, settings, http.MethodPost, "notify-payment/"+paymentID, nil, &updated); err != nil {
+			return model.RechargeReceipt{}, err
+		}
+		return settleCasdoorPayment(ctx, paymentID, expectedUser, false)
+	}
+	if payment.State != "Paid" {
+		return model.RechargeReceipt{}, rechargeError("付款尚未完成，系统会自动继续核对，请勿重复付款")
 	}
 	receipt := model.RechargeReceipt{ID: id, UserID: user.ID, Issuer: issuer, PaymentID: paymentID, Product: pack.Product, PackageName: pack.Name, Currency: pack.Currency, PriceMinor: pack.PriceMinor, Credits: pack.Credits, PaymentCreatedAt: payment.CreatedTime, CreatedAt: now()}
 	extra, _ := json.Marshal(map[string]any{"paymentId": paymentID, "product": pack.Product, "currency": pack.Currency, "priceMinor": pack.PriceMinor})
