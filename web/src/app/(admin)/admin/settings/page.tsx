@@ -11,6 +11,8 @@ import { useEffect, useMemo, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
 import { resolveHomepage } from "@/lib/homepage";
+import { RechargeSettingsFields } from "./components/recharge-settings-fields";
+import { normalizeRechargeSettings } from "@/services/api/recharge";
 import { HomepageSettingsFields } from "./components/homepage-settings-fields";
 import { ChannelModelSelectorModal } from "@/components/channel-model-selector-modal";
 import { videoResolutionOptions } from "@/components/video-settings-panel";
@@ -59,7 +61,7 @@ const emptySettings: AdminSettings = {
         auth: { allowRegister: true, linuxDo: { enabled: false }, casdoor: { enabled: false } },
         storage: { mode: "local_indexeddb", allowUserProvider: false },
     },
-    private: { channels: [], promptSync: { enabled: true, cron: "0 0 * * *" }, aiLog: { localDirectReportEnabled: false, cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } }, auth: { linuxDo: { clientId: "", clientSecret: "" }, casdoor: { issuer: "", clientId: "", clientSecret: "", redirectUri: "" } }, storage: { mode: "local_indexeddb", allowUserProvider: false, allowUserGlobalProvider: true, autoSyncAllAssets: false, providers: [], roundRobinCursor: 0, capacityCheck: { enabled: false, cron: "0 */6 * * *" }, capacityLimitBytes: 9 * 1024 * 1024 * 1024 } },
+    private: { recharge: normalizeRechargeSettings(), channels: [], promptSync: { enabled: true, cron: "0 0 * * *" }, aiLog: { localDirectReportEnabled: false, cleanup: { enabled: false, retentionDays: 14, cron: "0 3 * * *" } }, auth: { linuxDo: { clientId: "", clientSecret: "" }, casdoor: { issuer: "", clientId: "", clientSecret: "", redirectUri: "" } }, storage: { mode: "local_indexeddb", allowUserProvider: false, allowUserGlobalProvider: true, autoSyncAllAssets: false, providers: [], roundRobinCursor: 0, capacityCheck: { enabled: false, cron: "0 */6 * * *" }, capacityLimitBytes: 9 * 1024 * 1024 * 1024 } },
 };
 const emptyChannel: AdminModelChannel = { id: "", protocol: "openai", name: "", baseUrl: modelChannelDefaultBaseUrls.openai, apiKey: "", models: [], weight: 1, timeout: 600, enabled: true, remark: "" };
 const emptyS3StorageProvider: AdminStorageProvider = { id: "", name: "", type: "s3", endpoint: "", region: "auto", bucket: "", bucketInHost: false, accessKeyId: "", secretAccessKey: "", publicBaseUrl: "", pathPrefix: "canvas", username: "", password: "", weight: 1, enabled: true, ownerUserId: "", capacityBytes: 0, capacityCheckedAt: "", capacityExceeded: false };
@@ -672,6 +674,7 @@ export default function AdminSettingsPage() {
                                         <Col span={24}><Form.Item name={["private", "auth", "casdoor", "redirectUri"]} label="完整回调地址"><Input placeholder="https://你的画布域名/api/auth/casdoor/callback" /></Form.Item></Col>
                                     </Row>
                                 </Card>
+                                <RechargeSettingsFields />
                                 <Card size="small" title="提示词定时同步">
                                     <Row gutter={16} align="middle">
                                         <Col xs={24} md={8}>
@@ -1229,6 +1232,7 @@ function normalizeModelCosts(items: Partial<AdminSettings["public"]["modelChanne
 
 function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
     return {
+        recharge: normalizeRechargeSettings(setting.recharge),
         channels: (setting.channels || []).map(normalizeChannel),
         promptSync: {
             enabled: setting.promptSync?.enabled !== false,

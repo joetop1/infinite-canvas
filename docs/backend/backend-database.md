@@ -501,3 +501,9 @@ RunningHub/ComfyUI 不加入上述普通模型筛选：系统工作流公开列�
 | `admin_adjust` | 后台手动调整 |
 | `ai_consume` | 调用后端模型接口消费 |
 | `ai_refund` | 后端模型接口调用失败返还 |
+
+## recharge_receipts
+
+Casdoor 在线充值入账凭据，不保存支付商户密钥或原始用户资料。`id` 是 Issuer 与完整 Casdoor 交易编号的 SHA-256 摘要，作为跨通知、跨重启去重主键。`user_id` 绑定已核实的 Casdoor 画布账号；`issuer`、`payment_id`、`product` 标识来源，`package_name`、`currency`、`price_minor`、`credits` 保存核对时的套餐快照，`payment_created_at` 保存 Casdoor 交易创建时间，`created_at` 保存本站到账时间。入账凭据、用户余额增加和类型为 `recharge` 的算力点流水在同一事务提交；流水 `related_id` 指向该凭据。
+
+私有配置 `private.recharge` 保存充值开关、组织、查询凭据、通知密钥和固定套餐。套餐 `since` 由服务器赋值且不可由客户端覆盖；旧商品金额／币种／点数不可改，禁止删除映射，可停用。公开配置不会暴露查询凭据或通知密钥。

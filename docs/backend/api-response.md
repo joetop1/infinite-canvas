@@ -66,3 +66,9 @@ description: 业务接口统一响应结构与前端处理约定
 - 管理员 `POST /api/admin/settings/channel-contracts` 接收 `{ index, channel }`，每次最多 30 个所选模型，沿用 `{ code, data, msg }`；客户端每批 20 个。服务端使用保存的渠道凭据读取官方规范，不返回密钥。响应沿用渠道模型目录结构，元数据 `generation_contract` 包含状态、来源、修订摘要和语义字段约束，不公开编译器或完整私有请求。
 - 渠道 `strictContracts` 默认 false。开启后，后端不信任客户端能力声明，按服务端规范映射并完整校验生成请求；前端禁用待适配模型。Fal/Replicate 至少有一个已就绪模型才能开启；自定义参数转译不可同时启用。原生 Seedance 使用核对后的本地规范。
 - 参考素材匿名下载预检仅检查 GET/Range 可读性，不扩大素材分享或新增转存。失败返回中文原因，不提交模型；视频沿用已有幂等任务和预扣返还逻辑。Replicate 固定到规范对应版本，避免同步后 latest_version 变化。
+
+## Casdoor 充值
+
+- `GET /api/recharge`：登录用户查询充值开关、是否为 Casdoor 账号、余额、在售套餐购买链接及最近 100 条本人到账记录。
+- `POST /api/recharge/confirm`：登录用户提交 `{ "paymentId": "组织/交易名称" }`，服务器只读核对 Casdoor 已付款记录及用户身份后原子入账；只允许核对本人交易。
+- `POST /api/payments/casdoor/webhook`：Casdoor 默认 `notify-payment` Record 通知，需要请求头 `X-Canvas-Payment-Secret`。服务端通过认证后重新查询付款，忽略通知中的金额和点数；成功返回标准成功结构，未完成返回 HTTP 503，供通知端重试。无真实付款、无匹配账号或核对不通过时不入账。

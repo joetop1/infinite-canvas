@@ -57,6 +57,7 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
 	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))
 	keepPrivateStorageSecrets(&settings, normalizeSettings(saved))
+	if err := prepareRechargeSetting(&settings, saved); err != nil { return model.Settings{}, err }
 	if settings.Public.Auth.Casdoor.Enabled {
 		if err := validateCasdoorSetting(settings.Private.Auth.Casdoor); err != nil {
 			return model.Settings{}, err
@@ -317,6 +318,8 @@ func hidePrivateAPIKeys(settings model.Settings) model.Settings {
 	}
 	settings.Private.Auth.LinuxDo.ClientSecret = ""
 	settings.Private.Auth.Casdoor.ClientSecret = ""
+	settings.Private.Recharge.APISecret = ""
+	settings.Private.Recharge.WebhookSecret = ""
 	return settings
 }
 

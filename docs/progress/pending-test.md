@@ -5,6 +5,8 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+- v0.8.5-custom.2：新增默认关闭的 Casdoor 固定套餐充值。后台私有配置设置组织、查询凭据、通知密钥和套餐；头像菜单新增充值页、购买链接、返回核对、本人补单及记录。通知认证后服务端重新查询付款状态、商品、币种、实付金额、启用时间及 OIDC 身份，不按邮箱合并。入账凭据、余额、流水同事务，重复通知仅入账一次。针对性测试已验证并发去重、事务回滚、禁用账号、金额精度、套餐不可改和密钥隐藏。前后端生产构建通过（前端跳过类型检查）。仍需实际 Casdoor 版本、查询权限、Webhook、返回地址、通知重试及真实小额付款验收；未发起真实付款。退款／拒付扣回、优惠金额、组合商品、兑换码及本地账号绑定未实现。配置说明见 docs/backend/casdoor-recharge.md。
+
 - v0.8.5-custom.1: Upstream v0.8.5 merged with upstream features and layout prioritized: image output formats, reference sorting, copy configuration, Agent/Codex video analysis, Seedance 2.5 draft-to-final and translation, reasoning display, context usage/compaction, options and Skill loading, clipboard/group/reference fixes, Gemini thought-image filtering, global audio defaults and Grok2API URL handling. Retained homepage administration, Casdoor, media contracts, video editing/trimming, director persistence, scoped media delivery and task idempotency/cancellation/backoff. Draft continuation skips obsolete reference checks; reasoning_content is still returned to the model. Analysis uses upstream minimal FFmpeg, trimming uses complete FFmpeg/FFprobe. Frontend/backend production builds passed; frontend skips type validation. Manual acceptance required for all listed features, existing projects, authentication, storage and billing; no automated tests or paid generation run.
 
 - v0.8.4-custom.2：首页内容接入系统设置 → 公开配置 → 首页内容；可新增／删除／上下排序轮播，编辑图片、视频、跳转链接、说明和介绍区标题／文案／按钮。继续使用上游轮播、视频弹窗、首页布局和提示词数据；旧配置沿用原内容，空数组隐藏轮播，按钮留空隐藏。后台保存校验链接协议，设置存入现有数据库并由公开配置下发；刷新首页生效，无需重复打包。前后端生产构建通过（前端配置跳过类型检查）；待验收可视化与 JSON 往返、排序、0／1／多项轮播、非法地址、视频优先、未登录首页、浅深色与手机布局；未运行自动测试或付费生成。

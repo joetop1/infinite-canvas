@@ -284,6 +284,7 @@ export type AdminStorageProvider = {
 };
 
 export type AdminPrivateSettings = {
+    recharge?: import("@/services/api/recharge").RechargeSettings;
     channels: AdminModelChannel[];
     promptSync: {
         enabled: boolean;

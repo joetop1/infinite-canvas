@@ -13,6 +13,7 @@ type CreditLogFormValues = Partial<AdminCreditLog>;
 
 const creditLogTypeLabels: Record<string, string> = {
     admin_adjust: "后台调整",
+    recharge: "在线充值",
     ai_consume: "模型消费",
     ai_refund: "失败返还",
 };

@@ -76,6 +76,7 @@ func PublicUser(user User) AuthUser {
 type CreditLogType string
 
 const (
+	CreditLogTypeRecharge CreditLogType = "recharge"
 	CreditLogTypeAdminAdjust CreditLogType = "admin_adjust"
 	CreditLogTypeAIConsume   CreditLogType = "ai_consume"
 	CreditLogTypeAIRefund    CreditLogType = "ai_refund"

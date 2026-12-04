@@ -24,6 +24,10 @@ func New() *gin.Engine {
 	api.GET("/auth/casdoor/callback", gin.WrapF(handler.CasdoorCallback))
 	api.GET("/auth/me", middleware.OptionalAuth, gin.WrapF(handler.CurrentUser))
 	api.GET("/settings", gin.WrapF(handler.Settings))
+	api.POST("/payments/casdoor/webhook", gin.WrapF(handler.CasdoorPaymentWebhook))
+	recharge := api.Group("/recharge", middleware.UserAuth)
+	recharge.GET("", gin.WrapF(handler.RechargeInfo))
+	recharge.POST("/confirm", gin.WrapF(handler.ConfirmRecharge))
 	api.GET("/storage/config", gin.WrapF(handler.StorageConfig))
 	api.GET("/files/:id", func(c *gin.Context) {
 		handler.FileInfo(c.Writer, c.Request, c.Param("id"))
