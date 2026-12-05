@@ -138,10 +138,25 @@ type PublicModelChannelInfo struct {
 
 // PublicSetting 公开配置。
 type PublicSetting struct {
+	Announcements *AnnouncementSetting `json:"announcements,omitempty"`
 	Homepage     *HomepageSetting          `json:"homepage,omitempty"`
 	ModelChannel PublicModelChannelSetting `json:"modelChannel"`
 	Auth         PublicAuthSetting         `json:"auth"`
 	Storage      PublicStorageSetting      `json:"storage"`
+}
+
+// A missing announcement setting retains the upstream announcements.
+type AnnouncementSetting struct {
+	Enabled  bool           `json:"enabled"`
+	Items    []Announcement `json:"items"`
+	Revision string         `json:"revision,omitempty"`
+}
+
+type Announcement struct {
+	Enabled  bool   `json:"enabled"`
+	Text     string `json:"text"`
+	LinkText string `json:"linkText"`
+	LinkURL  string `json:"linkUrl"`
 }
 
 // HomepageSetting 保存首页展示内容，空指针沿用上游默认内容。

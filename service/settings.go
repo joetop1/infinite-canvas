@@ -54,6 +54,9 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	if err := validateHomepageSetting(settings.Public.Homepage); err != nil {
 		return model.Settings{}, err
 	}
+	if err := validateAnnouncementSetting(settings.Public.Announcements); err != nil {
+		return model.Settings{}, err
+	}
 	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
 	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))
 	keepPrivateStorageSecrets(&settings, normalizeSettings(saved))

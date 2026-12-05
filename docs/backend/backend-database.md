@@ -398,6 +398,7 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | --- | --- | --- |
 | `modelChannel` | object | 模型渠道公开配置组 |
 | `auth` | object | 公开登录配置 |
+| `announcements` | object | 顶部公告栏：`enabled` 为总开关；`items` 按数组顺序保存每条的 `enabled`、`text`、`linkText`、`linkUrl`。未配置沿用上游公告；总开关关闭或无启用条目时隐藏。最多 20 条，文案最多 1000 字、链接文字最多 80 字，地址仅允许 HTTP(S) 或站内绝对路径。`revision` 由服务端按内容计算，供浏览器关闭公告后在内容更新时重新展示，不接受客户端指定。 |
 | `homepage` | object | 首页内容：`banners` 按数组顺序保存 `imageUrl`、`videoUrl`、`linkUrl`、`alt`；`title`、`description`、`buttonText`、`buttonUrl` 为介绍区文案与按钮。未配置时前端沿用上游内容；空轮播数组隐藏轮播，空按钮文字或地址隐藏按钮。保存时只允许 HTTP(S) 或站内绝对路径。 |
 
 `modelChannel` 当前字段：

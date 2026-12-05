@@ -245,6 +245,7 @@ export type AdminPublicModelChannelInfo = {
 };
 
 export type AdminPublicSettings = {
+    announcements?: import("@/lib/announcements").AnnouncementSettings;
     homepage?: import("@/lib/homepage").HomepageSettings;
     modelChannel: AdminPublicModelChannelSettings;
     auth: {

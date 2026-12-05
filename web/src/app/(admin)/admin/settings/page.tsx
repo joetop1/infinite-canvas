@@ -10,6 +10,8 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
+import { resolveAnnouncements } from "@/lib/announcements";
+import { AnnouncementSettingsFields } from "./components/announcement-settings-fields";
 import { resolveHomepage } from "@/lib/homepage";
 import { RechargeSettingsFields } from "./components/recharge-settings-fields";
 import { normalizeRechargeSettings } from "@/services/api/recharge";
@@ -44,6 +46,7 @@ const jsonEditorTheme = EditorView.theme({
 const emptySettings: AdminSettings = {
     public: {
         homepage: resolveHomepage(),
+        announcements: resolveAnnouncements(),
         modelChannel: {
             availableModels: [],
             availableWorkflows: [],
@@ -452,6 +455,7 @@ export default function AdminSettingsPage() {
                     {activeTab === "public" ? (
                         activeMode === "visual" ? (
                             <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false}>
+                                <AnnouncementSettingsFields />
                                 <HomepageSettingsFields />
                                 <Row gutter={16}>
                                     <Col span={24}>
@@ -1196,6 +1200,7 @@ function normalizePublicSetting(setting: Partial<AdminSettings["public"]> = {}):
     return {
         ...emptySettings.public,
         homepage: resolveHomepage(setting.homepage),
+        announcements: resolveAnnouncements(setting.announcements),
         modelChannel: {
             ...emptySettings.public.modelChannel,
             ...(setting.modelChannel || {}),
