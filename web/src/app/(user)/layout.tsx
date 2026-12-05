@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
+import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
 import { AppTopNav } from "@/components/layout/app-top-nav";
 import { fetchUserConfig } from "@/services/api/user-config";
 import { useUserStore } from "@/stores/use-user-store";
@@ -14,7 +15,10 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const router = useRouter();
     const user = useUserStore((state) => state.user);
     const isReady = useUserStore((state) => state.isReady);
-    const wasLoggedOutRef = useRef(false);
+    const canvasScope = useCanvasStore((state) => state.accountScope);
+    const canvasReady = useCanvasStore((state) => state.hydrated);
+    const expectedScope = user ? `user:${encodeURIComponent(user.id)}` : "guest";
+    const isCanvasPage = pathname === "/canvas" || pathname.startsWith("/canvas/");
     const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 
     useEffect(() => {
@@ -23,36 +27,27 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     }, [isProtectedPage, isReady, pathname, router, user]);
 
     useEffect(() => {
-        if (!isReady) return;
-        if (!user) {
-            wasLoggedOutRef.current = true;
-            return;
-        }
-        const syncCanvasAfterLogin = wasLoggedOutRef.current;
+        if (!isReady || !user) return;
         const token = useUserStore.getState().token;
         if (!token) return;
-        wasLoggedOutRef.current = false;
-        fetchUserConfig(token).then(async (config) => {
-            const syncEnabled = config.syncCapabilities?.userData === true;
-            const { useCanvasStore } = await import("@/app/(user)/canvas/stores/use-canvas-store");
-            const canvasStore = useCanvasStore.getState();
-            canvasStore.setSyncEnabled(syncEnabled);
-            if (
-                syncCanvasAfterLogin &&
-                syncEnabled &&
-                canvasStore.hydrated
-            ) {
-                void canvasStore.syncWithRemote(token, true);
-            }
-            const { useAssetStore } = await import("@/stores/use-asset-store");
-            void useAssetStore.getState().hydrateAccountAssets(token, syncEnabled);
-        }).catch(() => { });
+        fetchUserConfig(token)
+            .then(async (config) => {
+                if (useUserStore.getState().token !== token) return;
+                const syncEnabled = config.syncCapabilities?.userData === true;
+                const { useAssetStore } = await import("@/stores/use-asset-store");
+                void useAssetStore.getState().hydrateAccountAssets(token, syncEnabled);
+            })
+            .catch(() => {});
     }, [isReady, user]);
 
     return (
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
             <AppTopNav />
-            <div className="min-h-0 flex-1 overflow-hidden">{isProtectedPage && (!isReady || !user) ? null : children}</div>
+            <div className="min-h-0 flex-1 overflow-hidden">
+                {(isProtectedPage && (!isReady || !user)) || (isCanvasPage && (!isReady || !canvasReady || canvasScope !== expectedScope)) ? null : (
+                    <Fragment key={expectedScope}>{children}</Fragment>
+                )}
+            </div>
         </div>
     );
 }
