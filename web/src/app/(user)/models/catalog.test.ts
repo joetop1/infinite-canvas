@@ -82,3 +82,13 @@ test("catalog keeps each video resolution and its input-image fee together", () 
     s.modelCosts = [{ model: "movie", credits: 4.5, inputImageCredits: 1.5 }, { model: "movie", resolution: "480", credits: 3, inputImageCredits: 1.5 }, { model: "movie", resolution: "720", credits: 4.5, inputImageCredits: 1.5 }];
     assert.deepEqual(buildModelCatalog(s).find((row) => row.id === "movie")?.prices, [{ label: "默认", credits: 4.5, inputImageCredits: 1.5 }, { label: "480", credits: 3, inputImageCredits: 1.5 }, { label: "720", credits: 4.5, inputImageCredits: 1.5 }]);
 });
+
+test("catalog describes actual billing with the saved factor and input-token reference", () => {
+    const s = fixture();
+    s.modelCosts = [{ model: "movie", resolution: "720", credits: 15, billingMode: "fal_actual", billingMultiplier: 1.5, inputTokenCreditsPerMillion: 300 }];
+    const model = buildModelCatalog(s).find((item) => item.id === "movie")!;
+    assert.equal(model.billingMode, "fal_actual");
+    assert.equal(model.billingMultiplier, 1.5);
+    assert.equal(model.inputTokenCreditsPerMillion, 300);
+    assert.deepEqual(model.prices, [{ label: "默认", credits: null }, { label: "720", credits: 15 }]);
+});

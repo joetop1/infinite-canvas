@@ -176,7 +176,8 @@ export default function ModelsPage() {
                                         {model.status !== "ready" ? <p className="mt-4 text-sm leading-6 text-muted-foreground">{model.reason || "适配完成后即可使用。"}</p> : null}
                                         <div className="mt-auto pt-5">
                                             <div className="space-y-2 border-t border-border pt-4 text-sm">
-                                                <div className="mb-3 text-xs text-muted-foreground">算力点单价 · {categoryUnits[model.category]}</div>
+                                                {model.billingMode === "fal_actual" ? <div className="space-y-1 pb-2 text-xs text-muted-foreground"><div>最终按官方完整账单 × {model.billingMultiplier} 倍结算，多退少补。</div>{model.inputTokenCreditsPerMillion !== undefined ? <div>输入 Token 参考：{numberFormat.format(model.inputTokenCreditsPerMillion)} 点 / 百万；实际用量以官方账单为准。</div> : null}</div> : null}
+                                                <div className="mb-3 text-xs text-muted-foreground">{model.billingMode === "fal_actual" ? "视频预扣估算" : "算力点单价"} · {categoryUnits[model.category]}</div>
                                                 {model.prices.map((price) => (
                                                     <div key={price.label} className="flex items-start justify-between gap-4">
                                                         <span className="text-muted-foreground">{price.label === "默认" && model.category === "video" ? "默认 / 其他分辨率" : price.label}</span>

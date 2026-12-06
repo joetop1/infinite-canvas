@@ -29,6 +29,8 @@ type VideoSubmission struct {
 }
 
 type VideoGenerationInput struct {
+	BillingMode, BillingChannelFingerprint                                string
+	BillingMultiplier                                                     float64
 	ParameterTranslationSnapshot                                          string
 	UserID, UserDisplayName, Model, ChannelID, UserChannelID, ChannelName string
 	Source, SourceID, ClientTaskID, Fingerprint                           string
@@ -68,6 +70,7 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	task := model.VideoTask{
+		BillingMode: input.BillingMode, BillingMultiplier: input.BillingMultiplier, BillingChannelFingerprint: input.BillingChannelFingerprint,
 		ID: id, ClientTaskID: input.ClientTaskID, RequestFingerprint: input.Fingerprint,
 		ParameterTranslationSnapshot: input.ParameterTranslationSnapshot,
 		UserID:                       input.UserID, UserDisplayName: input.UserDisplayName, Model: input.Model,
@@ -76,6 +79,9 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 		Status: "queued", Phase: model.GenerationSubmitting, Revision: 1,
 		Seconds: input.Seconds, Size: input.Size, RequestBody: input.RequestBody,
 		Credits: normalizeCredits(input.Credits), CreatedAt: now, UpdatedAt: now,
+	}
+	if task.BillingMode == "fal_actual" {
+		task.ReservedCredits, task.BillingStatus = task.Credits, "pending"
 	}
 	logExtra, _ := json.Marshal(map[string]string{"model": input.Model, "path": input.BillingPath})
 	creditLog := model.CreditLog{ID: newID("credit"), UserID: input.UserID, Type: model.CreditLogTypeAIConsume,
@@ -122,6 +128,9 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 		task.ErrorDetail = submitErr.Error()
 		task.CompletedAt = task.UpdatedAt
 	case result.Rejected:
+		if task.BillingMode != "" && task.UpstreamTaskID == "" {
+			task.BillingStatus = "void"
+		}
 		task.Phase, task.Status = model.GenerationRejected, "failed"
 		task.Error = firstVideoTaskValue(result.Error, result.ErrorDetail, "上游拒绝了视频请求")
 		task.ErrorDetail, task.CompletedAt = result.ErrorDetail, task.UpdatedAt

@@ -203,7 +203,18 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | `parameter_translation_snapshot` | text | 自定义转译视频的规则原文、变量、任务 ID 和已完成结果快照；不保存渠道密钥，不通过 JSON 响应返回 |
 | `response_body` | text | 创建任务时的响应摘要 |
 | `last_response` | text | 最近一次状态响应摘要 |
-| `credits` | decimal(20,2) | 创建任务时预扣算力点 |
+| `credits` | decimal(20,2) | 预扣金额；实际账单结算成功后为最终已收算力点 |
+| `billing_mode` | string | `fal_actual` 表示按官方完整账单结算；旧任务为空，不追溯改价 |
+| `billing_multiplier` | number | 本次请求创建时保存的售价倍率 |
+| `billing_channel_fingerprint` | string | 渠道地址、密钥及模型的 SHA-256 指纹；不保存或公开密钥 |
+| `reserved_credits` | decimal(20,2) | 初始预扣金额，结算后保留用于核对 |
+| `billing_status` | string | `pending` 待账单、`payment_due` 余额不足、`settled` 已结算、`void` 未提交作废 |
+| `billing_cost_nano_usd` | int64 | 官方确认总成本，十亿分之一美元；不通过用户接口公开 |
+| `billing_final_credits` | decimal(20,2) | 官方实际成本 × 100 × 请求倍率，统一舍入到两位小数 |
+| `billing_amount_due` | decimal(20,2) | 已确认但余额不足的差额；充值后按此账单补扣 |
+| `billing_settled_at` | string | 实际账单完成结算时间 |
+| `billing_next_check_at` | string | 下次核对时间，失败逐步退避 |
+| `billing_error` | text | 服务端安全核对诊断，不公开原始响应 |
 | `created_at` | string | 创建时间 |
 | `updated_at` | string | 更新时间 |
 | `started_at` | string | 上游开始时间 |
@@ -219,6 +230,8 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | `hidden` | boolean | 用户删除历史卡片时隐藏记录；保留幂等记录与后台任务 |
 
 后台轮询器按可轮询状态与 `next_poll_at` 查询未完成任务，并限制并发。视频请求先原子写入任务和算力点流水，再访问服务商；只有明确拒绝的请求才在同一事务内退款。提交结果不明、查询持续失败和结果读取失败均保留记录且不会自动重新提交。新增字段由 GORM 自动迁移，旧任务的空阶段继续沿用兼容路径。
+
+实际账单任务由独立后台任务每 30 秒核对，精确匹配请求编号和模型的单条完整官方账单。余额、差额流水和结算状态在同一事务内更新，重复轮询不重复扣款；不足不产生负余额，并阻止新付费请求。实际账单任务不受普通任务卡片保留时限清理影响，用户隐藏卡片不取消结算。
 
 ### video_generation_logs
 
@@ -423,6 +436,9 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 | --- | --- | --- |
 | `model` | string | 模型名称 |
 | `resolution` | string | 可选，视频分辨率覆盖价；未匹配时使用同模型未设置分辨率的默认单价 |
+| `billingMode` | string | 可选 `fal_actual`，该模型按官方总账单结算，`credits` 为预扣秒价 |
+| `billingMultiplier` | number | 实际账单模式保存的售价倍率；提交时快照到视频任务 |
+| `inputTokenCreditsPerMillion` | number | 输入 Token 每百万参考点价，用于展示；最终按官方总账单核算 |
 | `credits` | number | 图片每张、视频每秒、文本和音频每次调用预扣的算力点，最多保留两位小数；视频智能时长 `-1` 按 15 秒计算，未配置默认不扣除 |
 
 `auth.casdoor.enabled` 为公开登录开关，默认关闭。

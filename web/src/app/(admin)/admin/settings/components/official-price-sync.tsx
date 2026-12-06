@@ -5,7 +5,7 @@ import { App, Button, Form, InputNumber, Modal, Select, Space, Table, Tag, Typog
 import { RefreshCw } from "lucide-react";
 import { fetchChannelPrices, type AdminModelChannel, type AdminModelCost, type AdminSettings, type OfficialPriceRow } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
-import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, priceCredits, priceRowKey } from "../official-price-sync";
+import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, currentModelRate, priceCredits, priceRowKey } from "../official-price-sync";
 
 const billingUnits: Record<string, string> = { seconds: "秒", second: "秒", video_second: "秒", image: "张", images: "张", request: "次", requests: "次" };
 
@@ -103,7 +103,7 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
             >
                 <div className="mb-4 rounded-lg border border-border bg-muted p-3 text-foreground">
                     <p className="font-medium">售价 = 官方美元单价 × 100 × 售价倍率</p>
-                    <p className="mt-2 text-sm leading-6 text-muted-foreground">只更新勾选的价格，视频秒价与输入图片附加费一同应用。应用后需保存设置；倍率会一同保存，修改倍率后需重新同步并保存才会改变用户售价。</p>
+                    <p className="mt-2 text-sm leading-6 text-muted-foreground">只更新勾选的秒价。实际账单模式会将该模型全部分辨率统一为本次倍率；秒价用于预扣估算，输入 Token 单价仅供参考，最终按完整官方账单结算。应用后需保存设置。</p>
                 </div>
                 <Space wrap className="mb-4">
                     <Select
@@ -153,15 +153,15 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                         {
                             title: "官方成本",
                             width: 160,
-                            render: (_, row) => <div>{row.usd === undefined ? "待核对" : `$${row.usd} / ${billingUnits[row.unit] || row.unit}`}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ ${row.inputImageUsd} / 张输入图</div> : null}</div>,
+                            render: (_, row) => <div>{row.usd === undefined ? "待核对" : `$${row.usd} / ${billingUnits[row.unit] || row.unit}${row.billingMode === "fal_actual" ? "（预扣估算）" : ""}`}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ ${row.inputImageUsd} / 张输入图</div> : null}{row.inputTokenUsdPerMillion !== undefined ? <div className="text-xs text-muted-foreground">输入 Token 参考：${row.inputTokenUsdPerMillion} / 百万</div> : null}</div>,
                         },
-                        { title: "当前算力点", width: 140, render: (_, row) => <div>{currentModelPrice(costs, row) ?? "未设置"}{currentInputImagePrice(costs, row) !== undefined ? <div className="text-xs text-muted-foreground">+ {currentInputImagePrice(costs, row)} / 张输入图</div> : null}</div> },
-                        { title: "新算力点", width: 140, render: (_, row) => (row.canApply && row.usd !== undefined && validMultiplier ? <div>{priceCredits(row.usd, multiplier)}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ {priceCredits(row.inputImageUsd, multiplier)} / 张输入图</div> : null}</div> : "保留原价") },
+                        { title: "当前算力点", width: 140, render: (_, row) => <div>{currentModelPrice(costs, row) ?? "未设置"}{currentModelRate(costs, row)?.billingMode === "fal_actual" ? <div className="text-xs text-muted-foreground">预扣估算 · 账单 × {currentModelRate(costs, row)?.billingMultiplier} 倍</div> : null}{currentInputImagePrice(costs, row) !== undefined ? <div className="text-xs text-muted-foreground">+ {currentInputImagePrice(costs, row)} / 张输入图</div> : null}</div> },
+                        { title: "新算力点", width: 140, render: (_, row) => (row.canApply && row.usd !== undefined && validMultiplier ? <div>{priceCredits(row.usd, multiplier)}{row.billingMode === "fal_actual" ? <div className="text-xs text-muted-foreground">预扣秒价 · 最终账单 × {multiplier} 倍</div> : null}{row.inputTokenUsdPerMillion !== undefined ? <div className="text-xs text-muted-foreground">输入 Token 参考：{priceCredits(row.inputTokenUsdPerMillion, multiplier)} 点 / 百万</div> : null}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ {priceCredits(row.inputImageUsd, multiplier)} / 张输入图</div> : null}</div> : "保留原价") },
                         { title: "同步状态", width: 250, render: (_, row) => (row.canApply ? <Tag color="success">可同步</Tag> : <Typography.Text type="secondary">{row.reason}</Typography.Text>) },
                     ]}
                 />
                 <Typography.Paragraph type="secondary" className="!mt-3 !mb-0">
-                    {fetchedAt ? `读取时间：${fetchedAt}。` : ""}已核对的输入图片附加费会与视频秒价共同同步；促销、音频附加费、token、像素等其他条件计费无法准确换算时保留原价。展开行可查看官方原文。
+                    {fetchedAt ? `读取时间：${fetchedAt}。` : ""}已核对的输入图片附加费会与视频秒价共同同步；实际账单模式的输入 Token 费用不计入视频预扣估算，任务完成后按完整账单多退少补。其他未适配的条件计费保留原价。展开行可查看官方原文。
                 </Typography.Paragraph>
             </Modal>
         </>

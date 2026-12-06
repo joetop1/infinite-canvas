@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -24,6 +25,71 @@ func TestOfficialPriceWanTiersIgnoreFiveSecondExample(t *testing.T) {
 	unknown := officialPriceProposal(name, "video", "", falUnitPrice{Price: pricePointer(.05), Currency: "USD", Unit: "seconds"}, page)
 	if unknown[0].CanApply || unknown[0].USD != nil || !unknown[1].CanApply {
 		t.Fatal("unknown default must remain untouched")
+	}
+}
+
+const geminiActualDetails = "Billing is calculated per second of output video, by resolution. For **360p**, your request will cost **$0.0273** per second; for **720p**, **$0.0819** per second; for **1080p**, **$0.1229** per second; and for **4K**, **$0.2457** per second. Native audio is included, and the input images are not billed. A **10-second 720p** clip costs about **$0.82**, and the same clip at **1080p** costs about **$1.23**. You will also be charged for input tokens at a rate of **$1.50** per million tokens (tokens of text / image / video)."
+
+func TestOfficialPriceGeminiActualEstimateIncludesTokenTerms(t *testing.T) {
+	name := "google/gemini-omni-flash/v1.2/image-to-video"
+	api := falUnitPrice{Price: pricePointer(.0273), Currency: "USD", Unit: "seconds"}
+	page := falPricePage{Details: geminiActualDetails, Unit: "seconds", Price: pricePointer(.0273)}
+	rows := officialPriceProposal(name, "video", "720p", api, page)
+	if len(rows) != 5 {
+		t.Fatalf("missing Gemini tiers: %#v", rows)
+	}
+	expected := map[string]float64{"": .0819, "360": .0273, "720": .0819, "1080": .1229, "4k": .2457}
+	for _, row := range rows {
+		if !row.CanApply || row.BillingMode != "fal_actual" || row.Unit != "seconds" || row.USD == nil || *row.USD != expected[row.Resolution] {
+			t.Fatalf("bad actual-cost estimate: %#v", row)
+		}
+		if row.InputImageUSD == nil || *row.InputImageUSD != 0 || row.InputTokenUSDPerMillion == nil || *row.InputTokenUSDPerMillion != 1.5 {
+			t.Fatalf("billing components lost: %#v", row)
+		}
+	}
+	encoded, _ := json.Marshal(rows[0])
+	if !strings.Contains(string(encoded), `"inputImageUsd":0`) {
+		t.Fatal("explicit no fixed image fee lost")
+	}
+	unknown := officialPriceProposal(name, "video", "", api, page)
+	if unknown[0].CanApply || !unknown[1].CanApply {
+		t.Fatal("unknown default should not replace default estimate")
+	}
+	for _, row := range officialPriceBillingAccess(rows, errors.New("permission denied")) {
+		if row.CanApply || !strings.Contains(row.Reason, "账单读取权限") {
+			t.Fatalf("partially enabled without billing access: %#v", row)
+		}
+	}
+	accepted := officialPriceBillingAccess(officialPriceProposal(name, "video", "720p", api, page), nil)
+	if !accepted[0].CanApply {
+		t.Fatal("verified billing access rejected")
+	}
+}
+
+func TestOfficialPriceGeminiActualRejectsUnknownTermsOrUnits(t *testing.T) {
+	name := "google/gemini-omni-flash/v1.2/image-to-video"
+	for _, details := range []string{
+		strings.Replace(geminiActualDetails, "Native audio is included", "Native audio costs $0.01 per second", 1),
+		strings.Replace(geminiActualDetails, "the input images are not billed", "each input image costs $0.01", 1),
+		strings.Replace(geminiActualDetails, "**$0.82**", "**$0.72**", 1),
+		strings.Replace(geminiActualDetails, "(tokens of text / image / video).", "(text tokens only).", 1),
+		strings.Replace(geminiActualDetails, "; and for **4K**, **$0.2457** per second", "", 1),
+		geminiActualDetails + " Additional processing fees apply.",
+	} {
+		rows := officialPriceProposal(name, "video", "720p", falUnitPrice{Price: pricePointer(.0273), Currency: "USD", Unit: "seconds"}, falPricePage{Details: details, Unit: "seconds", Price: pricePointer(.0273)})
+		if len(rows) != 1 || rows[0].CanApply || rows[0].BillingMode != "" {
+			t.Fatalf("uncertain actual billing accepted: %s", details)
+		}
+	}
+	for _, unit := range []string{"units", "tokens", "requests"} {
+		rows := officialPriceProposal(name, "video", "720p", falUnitPrice{Price: pricePointer(.0273), Currency: "USD", Unit: unit}, falPricePage{Details: geminiActualDetails, Unit: unit, Price: pricePointer(.0273)})
+		if rows[0].CanApply {
+			t.Fatalf("unknown Gemini billing unit accepted: %s", unit)
+		}
+	}
+	rows := officialPriceProposal("google/gemini-omni-flash/v1.2/text-to-video", "video", "720p", falUnitPrice{Price: pricePointer(.0273), Currency: "USD", Unit: "seconds"}, falPricePage{Details: geminiActualDetails, Unit: "seconds", Price: pricePointer(.0273)})
+	if rows[0].CanApply {
+		t.Fatal("unreviewed endpoint enabled actual-cost settlement")
 	}
 }
 func TestOfficialPricesRejectConditionalOrUncertainBilling(t *testing.T) {

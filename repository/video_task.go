@@ -15,7 +15,7 @@ func SaveFailedTranslatedVideoTask(task model.VideoTask, refundLog model.CreditL
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		updated := tx.Model(&model.VideoTask{}).Where("id = ? AND status NOT IN ?", task.ID, []string{"completed", "failed", "cancelled", "canceled"}).Select("*").Omit("RequestBody", "ResponseBody", "WorkflowRef").Updates(&task)
+		updated := tx.Model(&model.VideoTask{}).Where("id = ? AND status NOT IN ?", task.ID, []string{"completed", "failed", "cancelled", "canceled"}).Where("billing_mode = '' OR billing_mode IS NULL").Select("*").Omit("RequestBody", "ResponseBody", "WorkflowRef").Updates(&task)
 		if updated.Error != nil {
 			return updated.Error
 		}
@@ -42,7 +42,7 @@ func SaveVideoTask(task model.VideoTask) (model.VideoTask, error) {
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&task).Error; err != nil {
 		return task, err
 	}
-	update := db.Model(&model.VideoTask{}).Where("user_id = ? AND id = ? AND status <> ?", task.UserID, task.ID, "cancelled").Select("*").Updates(&task)
+	update := db.Model(&model.VideoTask{}).Where("user_id = ? AND id = ? AND status <> ?", task.UserID, task.ID, "cancelled").Where("billing_mode = '' OR billing_mode IS NULL").Select("*").Updates(&task)
 	if update.Error == nil && update.RowsAffected == 0 {
 		update = db.First(&task, "user_id = ? AND id = ?", task.UserID, task.ID)
 	}
@@ -56,6 +56,7 @@ func UpdateVideoTask(task model.VideoTask) error {
 	}
 	return db.Model(&model.VideoTask{}).
 		Where("id = ? AND status <> ?", task.ID, "cancelled").
+		Where("billing_mode = '' OR billing_mode IS NULL").
 		Select(
 			"UpstreamTaskID", "Status", "Progress", "Seconds", "Size",
 			"VideoURL", "Error", "ErrorDetail",
@@ -73,6 +74,11 @@ func ReserveVideoTask(task model.VideoTask, log model.CreditLog) error {
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if task.Credits > 0 {
+			if debt, err := HasVideoBillingDebt(tx, task.UserID); err != nil {
+				return err
+			} else if debt {
+				return errors.New("算力点不足：还有官方账单待补扣，请充值后再试")
+			}
 			update := tx.Model(&model.User{}).Where("id = ? AND credits >= CAST(? AS DECIMAL(20,2))", task.UserID, task.Credits).Updates(map[string]any{
 				"credits": gorm.Expr("ROUND(credits - CAST(? AS DECIMAL(20,2)), 2)", task.Credits), "updated_at": task.CreatedAt,
 			})
@@ -158,7 +164,7 @@ func ListUserVideoTasks(userID string, source string, limit int) ([]model.VideoT
 		}
 	}
 	err = query.
-		Where("(status IN ? OR phase IN ?)", []string{"queued", "in_progress", "processing", "running"}, []string{model.GenerationUncertain, model.GenerationRecovery}).
+		Where("(status IN ? OR phase IN ? OR billing_mode = ?)", []string{"queued", "in_progress", "processing", "running"}, []string{model.GenerationUncertain, model.GenerationRecovery}, "fal_actual").
 		Order("created_at DESC").
 		Limit(limit).
 		Find(&tasks).Error
@@ -226,6 +232,8 @@ func DeleteFinishedVideoTasksBefore(before string) error {
 	return db.
 		Where("completed_at <> ? AND completed_at < ?", "", before).
 		Where("status IN ?", []string{"completed", "failed", "cancelled", "canceled"}).
+		// Billing history and unpaid amounts must survive normal card retention.
+		Where("billing_mode = '' OR billing_mode IS NULL").
 		Where("client_task_id = '' OR client_task_id IS NULL").
 		Delete(&model.VideoTask{}).Error
 }
@@ -240,7 +248,8 @@ func CommitVideoTask(task model.VideoTask, expectedRevision int64, refund *model
 	changed := false
 	err = db.Transaction(func(tx *gorm.DB) error {
 		update := tx.Model(&model.VideoTask{}).Where("id = ? AND revision = ? AND status <> ?", task.ID, expectedRevision, "cancelled").
-			Select("parameter_translation_snapshot", "phase", "revision", "status", "progress", "seconds", "size", "video_url", "error", "error_detail", "upstream_task_id", "upstream_video_id", "response_body", "last_response", "updated_at", "started_at", "completed_at", "last_polled_at", "next_poll_at", "poll_failures", "refunded_at").Updates(&task)
+			Where("billing_mode IS NULL OR billing_mode <> ? OR billing_status IS NULL OR billing_status NOT IN ?", "fal_actual", []string{"settled", "payment_due", "void"}).
+			Select("parameter_translation_snapshot", "phase", "revision", "status", "progress", "seconds", "size", "video_url", "error", "error_detail", "upstream_task_id", "upstream_video_id", "response_body", "last_response", "updated_at", "started_at", "completed_at", "last_polled_at", "next_poll_at", "poll_failures", "refunded_at", "billing_status").Updates(&task)
 		if update.Error != nil || update.RowsAffected == 0 {
 			return update.Error
 		}

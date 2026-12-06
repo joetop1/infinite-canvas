@@ -5,6 +5,13 @@ description: 业务接口统一响应结构与前端处理约定
 
 # 接口响应约定
 
+## Fal Gemini 实际账单计费
+
+- 官方价格同步目前为 `google/gemini-omni-flash/v1.2/image-to-video` 提供 `billingMode: "fal_actual"`、视频秒价及输入 Token 参考单价。同步前必须验证官方账单读取权限；失败整组禁止应用并保留原价。渠道密钥须同时具备模型调用及账单读取权限，单独 BILLING 预设不能调用模型。
+- 保存价格时为该模型各分辨率保存统一 `billingMultiplier`。视频秒价仅用于预扣，最终按该请求的官方完整美元账单 × 100 × 创建时保存的倍率结算。输入 Token 用量不由前端猜测，不再叠加固定图片费。
+- 视频任务响应额外提供 `billingMode`、`billingMultiplier`、`billingStatus`、`reservedCredits`、`credits`、`billingFinalCredits`、`billingAmountDue`。完成任务仍可在本人任务列表中获取结算状态；原始账单、密钥指纹和内部诊断不返回。
+- 空账单、权限错误、多个账单或身份不匹配均保持待核对。余额不足记录 `payment_due`，充值后自动补扣；未付差额清偿前新付费调用返回余额不足提示。已有固定价和旧任务继续沿用原规则。
+
 ## Fal MiniMax H3 Max 全能参考
 
 - `minimax/h3-max/reference-to-video` 的普通参考素材使用 `reference_image_urls`、`reference_video_urls`、`reference_audio_urls` 数组，单份输入也保持数组；`image_url` 和 `end_image_url` 只用于明确指定的首尾帧，不能把普通参考图片当作首帧。

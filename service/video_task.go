@@ -174,6 +174,11 @@ func VideoTaskResponse(task model.VideoTask) map[string]any {
 		"updatedAt":     task.UpdatedAt,
 		"request_body":  task.RequestBody,
 	}
+	if task.BillingMode != "" {
+		result["billingMode"], result["billingMultiplier"], result["billingStatus"] = task.BillingMode, task.BillingMultiplier, task.BillingStatus
+		result["reservedCredits"], result["credits"] = task.ReservedCredits, task.Credits
+		result["billingFinalCredits"], result["billingAmountDue"] = task.BillingFinalCredits, task.BillingAmountDue
+	}
 	if task.VideoURL != "" {
 		result["url"] = task.VideoURL
 		result["video_url"] = task.VideoURL
@@ -207,6 +212,7 @@ func StartVideoTaskPoller(poll VideoTaskPollFunc) {
 		go runVideoTaskPoller()
 	})
 	WakeVideoTaskPoller()
+	StartFalBillingWorker()
 }
 
 func WakeVideoTaskPoller() {
@@ -369,6 +375,9 @@ func waitForNextVideoTaskPoll() {
 }
 
 func UpdateVideoTaskFromPoll(task model.VideoTask, update VideoTaskPollUpdate) error {
+	if task.BillingMode == "fal_actual" && (task.BillingStatus == "settled" || task.BillingStatus == "payment_due" || task.BillingStatus == "void") {
+		return nil
+	}
 	if update.ParameterTranslationSnapshot != "" {
 		task.ParameterTranslationSnapshot = update.ParameterTranslationSnapshot
 	}

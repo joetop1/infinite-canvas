@@ -15,7 +15,7 @@ import { getAutoDLCapabilities, isAutoDLConfig } from "@/lib/autodl";
 import { channelProtocolForConfig, defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { omniReferenceLimits } from "@/lib/video-reference-mode";
 import { videoModelReferenceError } from "@/lib/model-picker-display";
-import { CreditSymbol, requestCreditCost } from "@/constant/credits";
+import { CreditSymbol, modelCreditRate, requestCreditCost } from "@/constant/credits";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -87,6 +87,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         ? `workflow:${workflowRef.scope}:${workflowRef.channelId}:${workflowRef.kind}:${workflowRef.workflowId}`
         : config.model;
     const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model: billingModel, resolution: mode === "video" ? config.vquality : undefined, count: mode === "image" ? config.count : 1, seconds: mode === "video" ? config.videoSeconds : undefined, inputImageCount: Number(hasVideoImageReferences) });
+    const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, billingModel, config.vquality) : undefined;
+    const actualBilling = billingRate?.billingMode === "fal_actual";
 
     useEffect(() => {
         setPrompt(sourcePrompt);
@@ -172,7 +174,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 >
                     <span className="relative inline-flex">
                         <span className={`flex items-center gap-1.5${showStop ? " invisible" : ""}`}>
-                            <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums"><CreditSymbol />{credits.toLocaleString()}</span>
+                            <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums">{actualBilling ? "预扣" : null}<CreditSymbol />{credits.toLocaleString()}</span>
                             {generating ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
                         </span>
                         {showStop ? <span className="absolute inset-0 flex items-center justify-center">
@@ -182,6 +184,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 </Button>
                 </div>
             </div>
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">视频部分预扣估算，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算；输入 Token 用量另以账单为准。</div> : null}
             {modelError ? <div className="mt-1 text-xs text-red-500">{modelError}</div> : null}
             <Modal title="编辑提示词" open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>

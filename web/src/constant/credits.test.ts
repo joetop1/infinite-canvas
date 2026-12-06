@@ -27,3 +27,9 @@ test("estimate retains legacy billing, explicit zero and server default/tier pre
     assert.equal(requestCreditCost({ ...options, modelCosts: [{ model: inputImageBillingModel, credits: 4.5 }], seconds: 5 }), 22.5);
     assert.equal(requestCreditCost({ ...options, seconds: undefined, count: 2 }), 9);
 });
+
+test("actual bill mode estimates only the reserve and keeps the row's saved multiplier", () => {
+    const actual = { model: "omni", resolution: "720", credits: 15, billingMode: "fal_actual" as const, billingMultiplier: 1.5, inputTokenCreditsPerMillion: 300 };
+    assert.equal(requestCreditCost({ ...options, model: "omni", modelCosts: [actual], seconds: 6, inputImageCount: 10 }), 90);
+    assert.equal(modelCreditCost([actual], "omni", "720p"), 15);
+});

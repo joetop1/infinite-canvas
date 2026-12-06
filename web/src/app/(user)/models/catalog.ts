@@ -25,6 +25,9 @@ export type CatalogModel = {
     status: "ready" | "pending" | "syncing";
     reason: string;
     tags: string[];
+    billingMode?: "fal_actual";
+    billingMultiplier?: number;
+    inputTokenCreditsPerMillion?: number;
     prices: Array<{ label: string; credits: number | null; inputImageCredits?: number }>;
 };
 
@@ -99,7 +102,8 @@ export function buildModelCatalog(settings: AdminPublicModelChannelSettings | un
                     const description = metadata?.description?.trim() || `支持${type}，可用参数与能力见下方标签。`;
                     const thumbnail = thumbnailURL(metadata?.thumbnail_url);
                     const tags = [...new Set([...(metadata?.tags || []), ...capabilityTags])];
-                    return { key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, prices: modelPrices(id, category, settings.modelCosts) };
+                    const billing = settings.modelCosts.find((rate) => rate.model === id && rate.billingMode === "fal_actual");
+                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, prices: modelPrices(id, category, settings.modelCosts) };
                 });
         })
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.channel.localeCompare(b.channel, "zh-CN"));

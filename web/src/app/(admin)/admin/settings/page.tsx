@@ -546,6 +546,7 @@ export default function AdminSettingsPage() {
                                         }} />
                                         <Table
                                             rowKey="key"
+                                            scroll={{ x: 1100 }}
                                             pagination={false}
                                             size="small"
                                             dataSource={[
@@ -558,16 +559,17 @@ export default function AdminSettingsPage() {
                                                         label: publicModelLabel(model),
                                                         credits: modelCostCredits(modelCosts, model),
                                                         inputImageCredits: modelCostSetting(modelCosts, model)?.inputImageCredits,
+                                                        ...modelBillingSetting(modelCosts, model),
                                                         kind: "model",
                                                         children: video ? [
-                                                            ...modelCosts.filter((cost) => cost.model === model && cost.resolution).map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, inputImageCredits: cost.inputImageCredits, kind: "resolution" })),
-                                                            { key: `${model}:add`, model, label: "", resolution: "", credits: 0, inputImageCredits: undefined, kind: "add" },
+                                                            ...modelCosts.filter((cost) => cost.model === model && cost.resolution).map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, inputImageCredits: cost.inputImageCredits, ...modelBillingSetting(modelCosts, model, cost.resolution), kind: "resolution" })),
+                                                            { key: `${model}:add`, model, label: "", resolution: "", credits: 0, inputImageCredits: undefined, ...modelBillingSetting(modelCosts, model), kind: "add" },
                                                         ] : undefined,
                                                     };
                                                 }),
                                                 ...channels.flatMap((channel) => isWorkflowProtocol(channel.protocol) ? (channel.workflows || []).filter((entry) => entry.enabled && publicWorkflows.includes(`workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`)).map((entry) => {
                                                     const model = `workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`;
-                                                    return { key: model, model, resolution: "", label: `${channel.name} · ${entry.title || entry.workflowId}（工作流）`, credits: modelCostCredits(modelCosts, model), inputImageCredits: undefined, kind: "workflow" };
+                                                    return { key: model, model, resolution: "", label: `${channel.name} · ${entry.title || entry.workflowId}（工作流）`, credits: modelCostCredits(modelCosts, model), inputImageCredits: undefined, ...modelBillingSetting(modelCosts, model), kind: "workflow" };
                                                 }) : []),
                                             ]}
                                             columns={[
@@ -601,21 +603,26 @@ export default function AdminSettingsPage() {
                                                     title: (
                                                         <span className="grid leading-tight">
                                                             <span>计费单价</span>
-                                                            <span className="text-xs font-normal text-[var(--ant-color-text-secondary)]">视频模型按秒，工作流按次</span>
+                                                            <span className="text-xs font-normal text-[var(--ant-color-text-secondary)]">视频按秒；实际账单模式仅作预扣估算</span>
                                                         </span>
                                                     ),
                                                     dataIndex: "credits",
                                                     width: 220,
                                                     render: (_, item) => (
                                                         item.kind === "add" ? null : (
-                                                            <Space.Compact className="!w-full">
+                                                            <div><Space.Compact className="!w-full">
                                                                 <InputNumber min={0} step={0.01} precision={2} className="!w-full" value={item.credits} onChange={(value) => setModelCost(form, setModelCosts, item.model, Number(value) || 0, item.resolution || "", item.resolution || "")} />
                                                                 <span className="flex h-8 items-center rounded-r-md border border-l-0 border-stone-200 bg-stone-50 px-3 text-sm text-stone-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300">
                                                                     点
                                                                 </span>
-                                                            </Space.Compact>
+                                                            </Space.Compact>{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">预扣估算，可调整；不含精确输入 Token 用量</div> : null}</div>
                                                         )
                                                     ),
+                                                },
+                                                {
+                                                    title: "计费方式",
+                                                    width: 250,
+                                                    render: (_, item) => item.kind === "add" ? null : item.billingMode === "fal_actual" ? <div><Tag color="processing">官方实际账单 × {item.billingMultiplier} 倍</Tag><div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">最终按完整官方账单多退少补；倍率来自已保存的同步结果。</div>{item.inputTokenCreditsPerMillion !== undefined ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">输入 Token 参考：{item.inputTokenCreditsPerMillion} 点 / 百万</div> : null}</div> : "固定单价",
                                                 },
                                                 {
                                                     title: "输入图片附加费（点 / 张）",
@@ -1249,7 +1256,7 @@ function normalizePublicSetting(setting: Partial<AdminSettings["public"]> = {}):
 }
 
 function normalizeModelCosts(items: Partial<AdminSettings["public"]["modelChannel"]["modelCosts"][number]>[]) {
-    return items.filter((item) => item.model).map((item) => ({ model: item.model || "", resolution: item.resolution || "", credits: Math.max(0, Number(item.credits) || 0), ...(item.inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, Number(item.inputImageCredits) || 0) } : {}) }));
+    return items.filter((item) => item.model).map((item) => ({ model: item.model || "", resolution: item.resolution || "", credits: Math.max(0, Number(item.credits) || 0), ...(item.inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, Number(item.inputImageCredits) || 0) } : {}), ...(item.billingMode === "fal_actual" ? { billingMode: "fal_actual" as const, billingMultiplier: item.billingMultiplier, ...(item.inputTokenCreditsPerMillion !== undefined ? { inputTokenCreditsPerMillion: item.inputTokenCreditsPerMillion } : {}) } : {}) }));
 }
 
 function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
@@ -1349,10 +1356,15 @@ function modelCostSetting(items: AdminModelCost[], model: string, resolution = "
     return resolution ? matches[0] : matches.at(-1);
 }
 
+function modelBillingSetting(items: AdminModelCost[], model: string, resolution = ""): Pick<AdminModelCost, "billingMode" | "billingMultiplier" | "inputTokenCreditsPerMillion"> {
+    const rate = modelCostSetting(items, model, resolution) || items.find((item) => item.model === model && item.billingMode === "fal_actual");
+    return rate?.billingMode === "fal_actual" ? { billingMode: rate.billingMode, billingMultiplier: rate.billingMultiplier, inputTokenCreditsPerMillion: rate.inputTokenCreditsPerMillion } : {};
+}
+
 function setModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, credits: number, resolution = "", previousResolution = resolution, inputImageCredits?: number) {
     const current = (form.getFieldValue(["public", "modelChannel", "modelCosts"]) || []) as AdminSettings["public"]["modelChannel"]["modelCosts"];
     const next = current.filter((item) => item.model !== model || (item.resolution || "") !== previousResolution);
-    next.push({ ...modelCostSetting(current, model, previousResolution), model, resolution, credits: Math.max(0, credits), ...(inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, inputImageCredits) } : {}) });
+    next.push({ ...modelBillingSetting(current, model, previousResolution), ...modelCostSetting(current, model, previousResolution), model, resolution, credits: Math.max(0, credits), ...(inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, inputImageCredits) } : {}) });
     form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
     setModelCosts(next);
 }

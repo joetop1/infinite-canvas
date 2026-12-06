@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -9,6 +10,86 @@ import (
 	"github.com/tigerowo/infinite-canvas/model"
 	"github.com/tigerowo/infinite-canvas/repository"
 )
+
+const geminiActualVideoModel = "google/gemini-omni-flash/v1.2/image-to-video"
+
+type VideoBillingQuote struct {
+	Credits                                float64
+	BillingMode, BillingChannelFingerprint string
+	BillingMultiplier                      float64
+}
+
+func actualVideoBillingMultiplier(costs []model.ModelCost, name string) (float64, error) {
+	multiplier := 0.0
+	for _, price := range costs {
+		if price.Model != name || price.BillingMode == "" {
+			continue
+		}
+		if price.BillingMode != "fal_actual" || name != geminiActualVideoModel || !validPricingMultiplier(price.BillingMultiplier) {
+			return 0, fmt.Errorf("此模型的官方账单计费配置无效，请重新同步价格")
+		}
+		if multiplier != 0 && multiplier != price.BillingMultiplier {
+			return 0, fmt.Errorf("同一模型的账单售价倍率不一致，请重新同步价格")
+		}
+		multiplier = price.BillingMultiplier
+	}
+	return multiplier, nil
+}
+
+func PrepareVideoBilling(ctx context.Context, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (VideoBillingQuote, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return VideoBillingQuote{}, err
+	}
+	costs := normalizePublicSetting(settings.Public).ModelChannel.ModelCosts
+	quote, err := videoBillingQuote(costs, channel, name, resolution, seconds, prepared)
+	if err != nil {
+		return VideoBillingQuote{}, err
+	}
+	if quote.BillingMode == "fal_actual" {
+		if err := EnsureFalBillingAccess(ctx, channel); err != nil {
+			return VideoBillingQuote{}, err
+		}
+	}
+	return quote, nil
+}
+
+func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (VideoBillingQuote, error) {
+	multiplier, err := actualVideoBillingMultiplier(costs, name)
+	if err != nil {
+		return VideoBillingQuote{}, err
+	}
+	if multiplier == 0 {
+		credits, err := videoModelCost(costs, channel, name, resolution, seconds, prepared)
+		return VideoBillingQuote{Credits: credits}, err
+	}
+	if strings.TrimSpace(channel.ParameterTranslation) != "" {
+		return VideoBillingQuote{}, fmt.Errorf("官方账单计费不支持自定义参数转译")
+	}
+	if !officialFalBillingChannel(channel) {
+		return VideoBillingQuote{}, fmt.Errorf("官方账单计费仅支持 Fal 官方渠道")
+	}
+	var payload struct {
+		Duration    float64 `json:"duration"`
+		Resolution  string  `json:"resolution"`
+		ImageURL    string  `json:"image_url"`
+		EndImageURL string  `json:"end_image_url"`
+	}
+	if json.Unmarshal(prepared, &payload) != nil || payload.Duration < 3 || payload.Duration > 15 || math.Trunc(payload.Duration) != payload.Duration || strings.TrimSpace(payload.ImageURL) == "" {
+		return VideoBillingQuote{}, fmt.Errorf("无法核对实际提交的视频时长或首帧，尚未调用模型")
+	}
+	if payload.EndImageURL != "" && payload.Duration > 10 {
+		return VideoBillingQuote{}, fmt.Errorf("使用结束帧时最长为 10 秒，请调整时长")
+	}
+	if payload.Resolution != "360p" && payload.Resolution != "720p" && payload.Resolution != "1080p" && payload.Resolution != "4k" {
+		return VideoBillingQuote{}, fmt.Errorf("无法核对实际提交的视频分辨率，尚未调用模型")
+	}
+	price := modelCostForResolution(costs, name, payload.Resolution)
+	if price.Model == "" || price.Credits <= 0 {
+		return VideoBillingQuote{}, fmt.Errorf("请先同步并设置该模型的预扣秒价")
+	}
+	return VideoBillingQuote{Credits: normalizeCredits(price.Credits * payload.Duration), BillingMode: "fal_actual", BillingMultiplier: multiplier, BillingChannelFingerprint: FalBillingChannelFingerprint(channel, name)}, nil
+}
 
 func modelCostForResolution(costs []model.ModelCost, name, resolution string) model.ModelCost {
 	name = strings.TrimSpace(name)
@@ -40,6 +121,11 @@ func VideoModelCost(channel model.ModelChannel, name, resolution string, seconds
 }
 
 func videoModelCost(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (float64, error) {
+	if multiplier, err := actualVideoBillingMultiplier(costs, name); err != nil {
+		return 0, err
+	} else if multiplier > 0 {
+		return 0, fmt.Errorf("该模型需要官方账单计费，请使用已适配的 Fal 渠道")
+	}
 	images := 0
 	grokLite := name == "xai/grok-imagine-video/v1.5/lite/image-to-video" || name == "xai/grok-imagine-video/v1.5/lite/text-to-video"
 	if !IsFalChannel(channel) || !grokLite || strings.TrimSpace(channel.ParameterTranslation) != "" {

@@ -8,7 +8,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { isAutoDLConfig } from "@/lib/autodl";
 import { channelProtocolForConfig, defaultConfig, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { isFalTextToVideoModel } from "@/lib/video-model-capabilities";
-import { CreditSymbol, requestCreditCost } from "@/constant/credits";
+import { CreditSymbol, modelCreditRate, requestCreditCost } from "@/constant/credits";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -37,6 +37,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const config = buildNodeConfig(globalConfig, node, mode);
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model: config.model, resolution: mode === "video" ? config.vquality : undefined, count: mode === "image" ? count : 1, seconds: mode === "video" ? config.videoSeconds : undefined, inputImageCount: Number(inputSummary.imageCount > 0 || Boolean(node.metadata?.firstFrameNodeId)) });
+    const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, config.model, config.vquality) : undefined;
+    const actualBilling = billingRate?.billingMode === "fal_actual";
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
@@ -129,12 +131,13 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             >
                 <span className="inline-flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-1">
-                        {node.metadata?.workflowRef ? "工作流" : <><CreditSymbol />{credits.toLocaleString()}</>}
+                        {node.metadata?.workflowRef ? "工作流" : <>{actualBilling ? "预扣" : null}<CreditSymbol />{credits.toLocaleString()}</>}
                     </span>
                     {isRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
                     <span>开始生成</span>
                 </span>
             </Button>
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">视频部分预扣估算，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算；输入 Token 用量另以账单为准。</div> : null}
             {falTextVideoBlocked ? <div className="mt-1 text-xs text-red-500">当前文生视频模型不支持参考图，已阻止生成；请改选图生视频或参考图生视频模型。</div> : null}
         </div>
     );

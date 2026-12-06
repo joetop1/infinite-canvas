@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -99,14 +100,37 @@ func normalizeFalDirectBody(raw []byte, contentType string, modelName string, en
 	}
 
 	applyDirectModelParams(out, spec.Params)
-	if endpoint == "/videos" && (spec.ModelPath == "xai/grok-imagine-video/v1.5/lite/image-to-video" || spec.ModelPath == "xai/grok-imagine-video/v1.5/lite/text-to-video") {
+	grokLite := spec.ModelPath == "xai/grok-imagine-video/v1.5/lite/image-to-video" || spec.ModelPath == "xai/grok-imagine-video/v1.5/lite/text-to-video"
+	geminiActual := spec.ModelPath == "google/gemini-omni-flash/v1.2/image-to-video"
+	if endpoint == "/videos" && (grokLite || geminiActual) {
+		defaultDuration, minimum, maximum, label := "6", 1, 30, "Grok Lite"
+		if geminiActual {
+			defaultDuration, minimum, maximum, label = "8", 3, 15, "Gemini Omni Flash 1.2"
+		}
 		duration := readDirectString(out["duration"])
-		if duration == "" { duration = "6" }
+		if duration == "" {
+			duration = defaultDuration
+		}
 		seconds, err := strconv.Atoi(duration)
-		if err != nil || seconds < 1 || seconds > 30 { return nil, errors.New("Grok Lite 视频时长必须为 1～30 秒的整数") }
+		if err != nil || seconds < minimum || seconds > maximum {
+			return nil, fmt.Errorf("%s 视频时长必须为 %d～%d 秒的整数", label, minimum, maximum)
+		}
 		resolution := firstNonEmpty(readDirectString(out["resolution"]), readDirectString(body["resolution_name"]), readDirectString(body["resolution"]), "720p")
-		resolution = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(resolution)), "p")+"p"
-		if resolution != "480p" && resolution != "720p" && resolution != "1080p" { return nil, errors.New("Grok Lite 仅支持 480p、720p 或 1080p") }
+		resolution = strings.ToLower(strings.TrimSpace(resolution))
+		if !strings.HasSuffix(resolution, "k") {
+			resolution = strings.TrimSuffix(resolution, "p") + "p"
+		}
+		if resolution != "480p" && resolution != "720p" && resolution != "1080p" && !(geminiActual && (resolution == "360p" || resolution == "4k")) || geminiActual && resolution == "480p" {
+			return nil, fmt.Errorf("%s 不支持所选分辨率", label)
+		}
+		if geminiActual {
+			if end := firstNonEmpty(readDirectString(out["end_image_url"]), readDirectString(body["last_frame_url"])); end != "" {
+				if seconds > 10 {
+					return nil, errors.New("使用结束帧时最长为 10 秒，请调整时长")
+				}
+				out["end_image_url"] = end
+			}
+		}
 		out["duration"], out["resolution"] = seconds, resolution
 	}
 	if strings.EqualFold(spec.ModelPath, "fal-ai/kling-video/v2.1/master/text-to-video") {

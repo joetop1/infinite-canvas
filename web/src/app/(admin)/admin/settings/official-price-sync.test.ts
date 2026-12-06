@@ -51,3 +51,17 @@ test("video and input-image prices use one multiplier and apply as one selected 
     assert.deepEqual(applyOfficialPrices(current, [{ ...combo, inputImageUsd: NaN }], 1.5, [priceRowKey(combo)]), current);
     assert.deepEqual(applyOfficialPrices([], [{ ...combo, inputImageUsd: 0 }], 1.5, [priceRowKey(combo)]), [{ model: "grok", resolution: "720", credits: 4.5, inputImageCredits: 0 }]);
 });
+
+test("actual billing selection saves one multiplier across all model rates without changing unselected reserves", () => {
+    const actual: OfficialPriceRow = { ...row, model: "omni", usd: 0.1, billingMode: "fal_actual", inputTokenUsdPerMillion: 2 };
+    const current = [{ model: "omni", credits: 12 }, { model: "omni", resolution: "720", credits: 22 }, { model: "omni", resolution: "1080", credits: 33 }, { model: "other", credits: 7 }];
+    const next = applyOfficialPrices(current, [actual], 2, [priceRowKey(actual)]);
+    assert.deepEqual(next, [
+        { model: "omni", credits: 12, billingMode: "fal_actual", billingMultiplier: 2, inputTokenCreditsPerMillion: 400 },
+        { model: "omni", resolution: "1080", credits: 33, billingMode: "fal_actual", billingMultiplier: 2, inputTokenCreditsPerMillion: 400 },
+        { model: "other", credits: 7 },
+        { model: "omni", resolution: "720", credits: 20, billingMode: "fal_actual", billingMultiplier: 2, inputTokenCreditsPerMillion: 400 },
+    ]);
+    assert.deepEqual(applyOfficialPrices(next, [actual], 3, []), next);
+    assert.deepEqual(applyOfficialPrices(current, [{ ...actual, inputTokenUsdPerMillion: NaN }], 2, [priceRowKey(actual)]), current);
+});

@@ -1,10 +1,55 @@
 package service
 
 import (
+	"math"
 	"testing"
 
 	"github.com/tigerowo/infinite-canvas/model"
 )
+
+func TestActualVideoBillingQuoteSnapshotsPreparedRequestAndFactor(t *testing.T) {
+	channel := billingFixtureChannel()
+	costs := []model.ModelCost{
+		{Model: geminiActualVideoModel, Credits: 12.29, BillingMode: "fal_actual", BillingMultiplier: 1.5},
+		{Model: geminiActualVideoModel, Resolution: "4k", Credits: 36.86, BillingMode: "fal_actual", BillingMultiplier: 1.5},
+	}
+	quote, err := videoBillingQuote(costs, channel, geminiActualVideoModel, "360", 3, []byte(`{"duration":10,"resolution":"4k","image_url":"start","end_image_url":"end"}`))
+	if err != nil || quote.Credits != 368.6 || quote.BillingMultiplier != 1.5 || quote.BillingMode != "fal_actual" || quote.BillingChannelFingerprint != FalBillingChannelFingerprint(channel, geminiActualVideoModel) {
+		t.Fatalf("quote=%+v err=%v", quote, err)
+	}
+	for _, body := range []string{
+		`{"duration":2,"resolution":"720p","image_url":"start"}`,
+		`{"duration":16,"resolution":"720p","image_url":"start"}`,
+		`{"duration":3.5,"resolution":"720p","image_url":"start"}`,
+		`{"duration":8,"resolution":"480p","image_url":"start"}`,
+		`{"duration":8,"resolution":"720p"}`,
+		`{"duration":11,"resolution":"720p","image_url":"start","end_image_url":"end"}`,
+	} {
+		if _, err := videoBillingQuote(costs, channel, geminiActualVideoModel, "720", 8, []byte(body)); err == nil {
+			t.Fatalf("invalid prepared payload accepted: %s", body)
+		}
+	}
+	for _, invalid := range []model.ModelChannel{{Protocol: "fal", BaseURL: "https://gateway.example", APIKey: "fixture"}, {Protocol: "fal", BaseURL: "https://queue.fal.run", APIKey: "fixture", ParameterTranslation: "custom"}} {
+		if _, err := videoBillingQuote(costs, invalid, geminiActualVideoModel, "720", 8, nil); err == nil {
+			t.Fatal("unsupported actual billing channel accepted")
+		}
+	}
+	if _, err := videoModelCost(costs, channel, geminiActualVideoModel, "720", 8, nil); err == nil {
+		t.Fatal("legacy billing path bypassed actual settlement")
+	}
+	costs[1].BillingMultiplier = 2
+	if _, err := actualVideoBillingMultiplier(costs, geminiActualVideoModel); err == nil {
+		t.Fatal("conflicting factors accepted")
+	}
+	for _, factor := range []float64{0, -1, 1001, math.NaN(), math.Inf(1)} {
+		if _, err := actualVideoBillingMultiplier([]model.ModelCost{{Model: geminiActualVideoModel, BillingMode: "fal_actual", BillingMultiplier: factor}}, geminiActualVideoModel); err == nil {
+			t.Fatalf("invalid factor accepted: %v", factor)
+		}
+	}
+	if _, err := actualVideoBillingMultiplier([]model.ModelCost{{Model: "other", BillingMode: "fal_actual", BillingMultiplier: 1.5}}, "other"); err == nil {
+		t.Fatal("unreviewed endpoint accepted")
+	}
+}
 
 func TestVideoCompositePricingUsesSubmittedInput(t *testing.T) {
 	name := "xai/grok-imagine-video/v1.5/lite/image-to-video"

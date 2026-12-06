@@ -15,26 +15,26 @@ const (
 
 // ModelChannel 模型渠道配置。
 type ModelChannel struct {
-	StrictContracts bool `json:"strictContracts,omitempty"`
-	ID           string          `json:"id"`
-	Protocol     string          `json:"protocol"`
-	Name         string          `json:"name"`
-	BaseURL      string          `json:"baseUrl"`
-	APIKey       string          `json:"apiKey"`
-	Models       []string        `json:"models"`
-	Weight       int             `json:"weight"`
-	Timeout      int             `json:"timeout"`
-	Enabled      bool            `json:"enabled"`
-	Remark       string          `json:"remark"`
-	UploadAPIKey string          `json:"uploadApiKey,omitempty"`
-	BridgeID     string          `json:"bridgeId,omitempty"`
-	ComfyURL     string          `json:"comfyUrl,omitempty"`
-	WorkflowDir  string          `json:"workflowDir,omitempty"`
-	Workflows    []WorkflowEntry `json:"workflows,omitempty"`
+	StrictContracts bool            `json:"strictContracts,omitempty"`
+	ID              string          `json:"id"`
+	Protocol        string          `json:"protocol"`
+	Name            string          `json:"name"`
+	BaseURL         string          `json:"baseUrl"`
+	APIKey          string          `json:"apiKey"`
+	Models          []string        `json:"models"`
+	Weight          int             `json:"weight"`
+	Timeout         int             `json:"timeout"`
+	Enabled         bool            `json:"enabled"`
+	Remark          string          `json:"remark"`
+	UploadAPIKey    string          `json:"uploadApiKey,omitempty"`
+	BridgeID        string          `json:"bridgeId,omitempty"`
+	ComfyURL        string          `json:"comfyUrl,omitempty"`
+	WorkflowDir     string          `json:"workflowDir,omitempty"`
+	Workflows       []WorkflowEntry `json:"workflows,omitempty"`
 
-	ModelMetadata map[string]json.RawMessage `json:"modelMetadata,omitempty"`
-	ModelCapabilities    map[string]string `json:"modelCapabilities,omitempty"`
-	ParameterTranslation string            `json:"parameterTranslation,omitempty"`
+	ModelMetadata        map[string]json.RawMessage `json:"modelMetadata,omitempty"`
+	ModelCapabilities    map[string]string          `json:"modelCapabilities,omitempty"`
+	ParameterTranslation string                     `json:"parameterTranslation,omitempty"`
 }
 
 type WorkflowFieldMapping struct {
@@ -79,20 +79,23 @@ type WorkflowEntry struct {
 }
 
 type WorkflowSummary struct {
-	Provider   string  `json:"provider"`
-	Kind       string  `json:"kind"`
-	WorkflowID string  `json:"workflowId"`
-	Title      string  `json:"title"`
-	Capability string  `json:"capability"`
-	Enabled    bool    `json:"enabled"`
+	Provider   string `json:"provider"`
+	Kind       string `json:"kind"`
+	WorkflowID string `json:"workflowId"`
+	Title      string `json:"title"`
+	Capability string `json:"capability"`
+	Enabled    bool   `json:"enabled"`
 }
 
 // ModelCost 模型算力点配置。
 type ModelCost struct {
-	Model      string  `json:"model"`
-	Resolution string  `json:"resolution,omitempty"`
-	Credits    float64 `json:"credits"`
-	InputImageCredits float64 `json:"inputImageCredits,omitempty"`
+	Model                       string  `json:"model"`
+	Resolution                  string  `json:"resolution,omitempty"`
+	Credits                     float64 `json:"credits"`
+	InputImageCredits           float64 `json:"inputImageCredits,omitempty"`
+	BillingMode                 string  `json:"billingMode,omitempty"`
+	BillingMultiplier           float64 `json:"billingMultiplier,omitempty"`
+	InputTokenCreditsPerMillion float64 `json:"inputTokenCreditsPerMillion,omitempty"`
 }
 
 // PublicModelChannelSetting 公开模型渠道配置。
@@ -120,7 +123,7 @@ type SystemPromptSetting struct {
 }
 
 type PublicModelChannelInfo struct {
-	StrictContracts bool `json:"strictContracts,omitempty"`
+	StrictContracts            bool              `json:"strictContracts,omitempty"`
 	ParameterTranslationModels []string          `json:"parameterTranslationModels,omitempty"`
 	ID                         string            `json:"id"`
 	Protocol                   string            `json:"protocol"`
@@ -133,17 +136,17 @@ type PublicModelChannelInfo struct {
 	Remark                     string            `json:"remark"`
 	Workflows                  []WorkflowSummary `json:"workflows,omitempty"`
 
-	ModelMetadata map[string]json.RawMessage `json:"modelMetadata,omitempty"`
-	ModelCapabilities map[string]string `json:"modelCapabilities,omitempty"`
+	ModelMetadata     map[string]json.RawMessage `json:"modelMetadata,omitempty"`
+	ModelCapabilities map[string]string          `json:"modelCapabilities,omitempty"`
 }
 
 // PublicSetting 公开配置。
 type PublicSetting struct {
-	Announcements *AnnouncementSetting `json:"announcements,omitempty"`
-	Homepage     *HomepageSetting          `json:"homepage,omitempty"`
-	ModelChannel PublicModelChannelSetting `json:"modelChannel"`
-	Auth         PublicAuthSetting         `json:"auth"`
-	Storage      PublicStorageSetting      `json:"storage"`
+	Announcements *AnnouncementSetting      `json:"announcements,omitempty"`
+	Homepage      *HomepageSetting          `json:"homepage,omitempty"`
+	ModelChannel  PublicModelChannelSetting `json:"modelChannel"`
+	Auth          PublicAuthSetting         `json:"auth"`
+	Storage       PublicStorageSetting      `json:"storage"`
 }
 
 // A missing announcement setting retains the upstream announcements.
@@ -203,13 +206,13 @@ type PublicLinuxDoAuthSetting struct {
 
 // PrivateSetting 私有配置。
 type PrivateSetting struct {
-	PricingMultiplier float64 `json:"pricingMultiplier"`
-	Recharge CasdoorRechargeSetting `json:"recharge"`
-	Channels   []ModelChannel        `json:"channels"`
-	PromptSync PromptSyncSetting     `json:"promptSync"`
-	AILog      AILogSetting          `json:"aiLog"`
-	Auth       PrivateAuthSetting    `json:"auth"`
-	Storage    PrivateStorageSetting `json:"storage"`
+	PricingMultiplier float64                `json:"pricingMultiplier"`
+	Recharge          CasdoorRechargeSetting `json:"recharge"`
+	Channels          []ModelChannel         `json:"channels"`
+	PromptSync        PromptSyncSetting      `json:"promptSync"`
+	AILog             AILogSetting           `json:"aiLog"`
+	Auth              PrivateAuthSetting     `json:"auth"`
+	Storage           PrivateStorageSetting  `json:"storage"`
 }
 
 type AILogSetting struct {
@@ -235,26 +238,26 @@ type PrivateStorageSetting struct {
 }
 
 type StorageProvider struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Type              string `json:"type"`
-	Endpoint          string `json:"endpoint"`
-	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
-	Region            string `json:"region"`
-	Bucket            string `json:"bucket"`
-	BucketInHost      bool   `json:"bucketInHost,omitempty"`
-	AccessKeyID       string `json:"accessKeyId"`
-	SecretAccessKey   string `json:"secretAccessKey"`
-	PublicBaseURL     string `json:"publicBaseUrl"`
-	PathPrefix        string `json:"pathPrefix"`
-	Username          string `json:"username"`
-	Password          string `json:"password"`
-	Weight            int    `json:"weight"`
-	Enabled           bool   `json:"enabled"`
-	OwnerUserID       string `json:"ownerUserId"`
-	CapacityBytes     int64  `json:"capacityBytes"`
-	CapacityCheckedAt string `json:"capacityCheckedAt"`
-	CapacityExceeded  bool   `json:"capacityExceeded"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	Type                string `json:"type"`
+	Endpoint            string `json:"endpoint"`
+	AllowPrivateNetwork bool   `json:"allowPrivateNetwork,omitempty"`
+	Region              string `json:"region"`
+	Bucket              string `json:"bucket"`
+	BucketInHost        bool   `json:"bucketInHost,omitempty"`
+	AccessKeyID         string `json:"accessKeyId"`
+	SecretAccessKey     string `json:"secretAccessKey"`
+	PublicBaseURL       string `json:"publicBaseUrl"`
+	PathPrefix          string `json:"pathPrefix"`
+	Username            string `json:"username"`
+	Password            string `json:"password"`
+	Weight              int    `json:"weight"`
+	Enabled             bool   `json:"enabled"`
+	OwnerUserID         string `json:"ownerUserId"`
+	CapacityBytes       int64  `json:"capacityBytes"`
+	CapacityCheckedAt   string `json:"capacityCheckedAt"`
+	CapacityExceeded    bool   `json:"capacityExceeded"`
 }
 
 type StorageCapacityCheckSetting struct {
@@ -274,10 +277,10 @@ type PrivateAuthSetting struct {
 }
 
 type PrivateCasdoorAuthSetting struct {
-	Issuer string `json:"issuer"`
-	ClientID string `json:"clientId"`
+	Issuer       string `json:"issuer"`
+	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
-	RedirectURI string `json:"redirectUri"`
+	RedirectURI  string `json:"redirectUri"`
 }
 
 type PrivateLinuxDoAuthSetting struct {

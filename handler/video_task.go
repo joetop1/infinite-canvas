@@ -93,6 +93,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credits := 0.0
+	var billingQuote service.VideoBillingQuote
 	billingResolution, billingSeconds := readAIRequestResolution(body, contentType), readAIRequestCount(body, contentType, true)
 	if userChannelID == "" && strings.TrimSpace(channel.ParameterTranslation) != "" {
 		credits, err = service.VideoModelCost(channel, modelName, billingResolution, billingSeconds, nil)
@@ -102,7 +103,10 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if channel.StrictContracts && strings.TrimSpace(channel.ParameterTranslation) != "" { Fail(w, "统一模型适配不能与自定义参数转译混用，请使用独立渠道"); return }
+	if channel.StrictContracts && strings.TrimSpace(channel.ParameterTranslation) != "" {
+		Fail(w, "统一模型适配不能与自定义参数转译混用，请使用独立渠道")
+		return
+	}
 	if serveParameterTranslationVideo(w, r, body, channel, userChannelID, user, credits, startedAt) {
 		return
 	}
@@ -128,8 +132,12 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	requestURL := service.BuildModelChannelURL(channel, upstreamPath)
 	if userChannelID == "" {
-		credits, err = service.VideoModelCost(channel, modelName, billingResolution, billingSeconds, body)
-		if err != nil { FailError(w, err); return }
+		billingQuote, err = service.PrepareVideoBilling(r.Context(), channel, modelName, billingResolution, billingSeconds, body)
+		if err != nil {
+			FailError(w, err)
+			return
+		}
+		credits = billingQuote.Credits
 	}
 	logContext := aiLogContext{
 		StartedAt: startedAt, Endpoint: "/videos", Method: http.MethodPost, Model: modelName,
@@ -149,6 +157,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Source: readVideoTaskSource(r), SourceID: readVideoTaskSourceID(r), ClientTaskID: clientTaskID,
 		Fingerprint: hex.EncodeToString(fingerprint[:]), Seconds: seconds, Size: size,
 		RequestBody: logContext.RequestBody, BillingPath: upstreamPath, Credits: credits,
+		BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
 	}, func(ctx context.Context) (service.VideoSubmission, error) {
 		siteHosts := []string{r.Host, r.Header.Get("X-Forwarded-Host")}
 		for _, value := range []string{r.Header.Get("Origin"), r.Referer()} {

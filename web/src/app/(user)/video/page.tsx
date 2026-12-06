@@ -12,7 +12,8 @@ import { saveAs } from "file-saver";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { ModelPicker } from "@/components/model-picker";
-import { CreditSymbol, requestCreditCost } from "@/constant/credits";
+import { CreditSymbol, modelCreditRate, requestCreditCost } from "@/constant/credits";
+import { hasPendingVideoBilling, videoBillingFields, videoBillingSummary } from "@/lib/video-billing";
 import { useAutoDLWorkflow } from "@/hooks/use-autodl-workflow";
 import { getAutoDLCapabilities, isAutoDLConfig, normalizeAutoDLDuration } from "@/lib/autodl";
 import { KlingV26WorkbenchPanel } from "@/app/(user)/video/components/kling-v26-workbench-panel";
@@ -186,6 +187,7 @@ export default function VideoPage() {
     const referenceImageLimit = klingOmni === "text-to-video" ? 0 : klingOmni === "image-to-video" ? 2 : klingOmni === "transformation" ? 4 : isKlingWorkbench && klingOmni !== "reference-to-video" ? 2 : referenceLimits.images;
     const videoReferenceLimit = klingAcceptsVideoReferences ? 1 : referenceLimits.videos;
     const hasPendingLogs = logs.some((log) => (log.status === "生成中" || (log.status === "停止中" && !log.error)) && log.task && !log.video);
+    const hasUnsettledBilling = logs.some((log) => hasPendingVideoBilling(log.task));
     const hasPendingTasks = hasPendingLogs || pendingCount > 0 || results.some((item) => item.status === "stopping" && !item.error);
     const usesBackendVideoTasks = (value: AiConfig) => value.channelMode === "remote" || (value.channelMode === "local" && Boolean(token));
 
@@ -239,6 +241,31 @@ export default function VideoPage() {
             window.clearInterval(timer);
         };
     }, [hasPendingTasks, token, userId]);
+
+    useEffect(() => {
+        if (!token || !hasUnsettledBilling) return;
+        let active = true;
+        let busy = false;
+        const timer = window.setInterval(async () => {
+            if (busy) return;
+            busy = true;
+            try {
+                const tasks = await listVideoGenerationTasks(effectiveConfigRef.current);
+                if (!active || useUserStore.getState().token !== token || useUserStore.getState().user?.id !== userId) return;
+                setLogs((current) => {
+                    if (!active || useUserStore.getState().token !== token || useUserStore.getState().user?.id !== userId) return current;
+                    return current.map((log) => {
+                        const keys = new Set(videoLogIdentityKeys(log));
+                        const task = tasks.find((item) => item.billingStatus && videoTaskIdentityKeys(item).some((key) => keys.has(key)));
+                        return task && log.task ? { ...log, task: { ...log.task, ...videoBillingFields(task) } } : log;
+                    });
+                });
+                void useUserStore.getState().hydrateUser();
+            } catch { /* Keep the latest confirmed public settlement status. */ }
+            finally { busy = false; }
+        }, 30_000);
+        return () => { active = false; window.clearInterval(timer); };
+    }, [hasUnsettledBilling, token, userId]);
 
     useEffect(() => {
         try {
@@ -1099,32 +1126,45 @@ export default function VideoPage() {
     };
 
     const syncBackendVideoTasks = async (baseLogs?: GenerationLog[]) => {
+        const active = () => useUserStore.getState().token === token && (useUserStore.getState().user?.id || "") === userId;
+        if (!active()) return undefined;
         const config = effectiveConfigRef.current;
         if (!token || !usesBackendVideoTasks(config)) return baseLogs || logsRef.current;
         try {
             const tasks = await listVideoGenerationTasks(config);
-            const recoverableTasks = tasks.filter(isRecoverableBackendVideoTask);
-            if (!recoverableTasks.length) return baseLogs || logsRef.current;
+            if (!active()) return undefined;
             const currentLogs = baseLogs || (await readStoredLogs());
+            if (!active()) return undefined;
+            const knownKeys = new Set(currentLogs.flatMap(videoLogIdentityKeys));
+            const recoverableTasks = tasks.filter((task) => isRecoverableBackendVideoTask(task) || task.billingStatus && videoTaskIdentityKeys(task).some((key) => knownKeys.has(key)));
+            if (!recoverableTasks.length) return currentLogs;
             const mergedLogs = mergeBackendVideoTasks(currentLogs, recoverableTasks, config);
             const taskKeys = new Set(recoverableTasks.flatMap(videoTaskIdentityKeys));
             const recoveredLogs = mergedLogs.filter((log) => videoLogIdentityKeys(log).some((key) => taskKeys.has(key)));
-            await persistStoredVideoLogs(recoveredLogs);
-            setLogs((value) => dedupeVideoLogs([...mergedLogs, ...value.filter((log) => log.status === "停止中" || log.status === "已停止")]));
-            setResults((value) => mergePendingLogResults(value, mergedLogs.filter((log) => log.status === "生成中" && log.task && !log.video)));
+            if (!active()) return undefined;
+            await persistStoredVideoLogs(recoveredLogs, active);
+            if (!active()) return undefined;
+            setLogs((value) => active() ? dedupeVideoLogs([...mergedLogs, ...value.filter((log) => log.status === "停止中" || log.status === "已停止")]) : value);
+            setResults((value) => active() ? mergePendingLogResults(value, mergedLogs.filter((log) => log.status === "生成中" && log.task && !log.video)) : value);
             return mergedLogs;
         } catch {
-            return baseLogs || logsRef.current;
+            return active() ? baseLogs || logsRef.current : undefined;
         }
     };
 
     const loadAccountVideoHistory = async () => {
+        const active = () => useUserStore.getState().token === token && (useUserStore.getState().user?.id || "") === userId;
+        if (!token || !active()) return undefined;
         try {
             const localLogs = await readStoredLogs();
+            if (!active()) return undefined;
             const remoteLogs = await fetchVideoGenerationLogs<GenerationLog>(token);
+            if (!active()) return undefined;
             const mergedLogs = await mergeVideoLogs(remoteLogs, localLogs);
-            await replaceStoredVideoHistory(mergedLogs);
-            setLogs((value) => dedupeVideoLogs([...mergedLogs, ...value.filter((log) => log.status === "停止中" || log.status === "已停止")]));
+            if (!active()) return undefined;
+            await replaceStoredVideoHistory(mergedLogs, active);
+            if (!active()) return undefined;
+            setLogs((value) => active() ? dedupeVideoLogs([...mergedLogs, ...value.filter((log) => log.status === "停止中" || log.status === "已停止")]) : value);
             return mergedLogs;
         } catch {
             // Keep local video history available when account sync fails.
@@ -1600,7 +1640,9 @@ function WorkbenchPanel({
     const pickerReferences = { hasImageReferences: pickerUsesFrames ? Boolean(firstFrame || lastFrame) : Boolean(references.length || (!omniLimits && (firstFrame || lastFrame))), hasVideoReferences: !pickerUsesFrames && videoReferences.length > 0, hasAudioReferences: !pickerUsesFrames && audioReferences.length > 0 };
     const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
     const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, inputImageCount: Number(pickerReferences.hasImageReferences) });
-    const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">预估 <CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点{taskCount > 1 ? `（${taskCount} 个任务）` : ""}</span> : null;
+    const billingRate = modelCreditRate(modelCosts, model, config.vquality);
+    const actualBilling = billingRate?.billingMode === "fal_actual";
+    const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">{actualBilling ? "视频部分预扣估算" : "预估"} <CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点{taskCount > 1 ? `（${taskCount} 个任务）` : ""}{actualBilling ? `；待官方完整账单 × ${billingRate?.billingMultiplier} 倍结算，输入 Token 用量另以账单为准` : ""}</span> : null;
     const referenceModeControl = omniLimits ? <div className="space-y-2"><div className="text-xs opacity-65">生成方式</div><div className="flex gap-2">{(["frames", "omni"] as const).map((mode) => <Button key={mode} type={referenceMode === mode ? "primary" : "default"} onClick={() => updateConfig("videoReferenceMode", mode)}>{mode === "omni" ? "全能参考" : "首尾帧"}</Button>)}</div><div className="text-xs opacity-65">{referenceMode === "omni" ? `最多 ${omniLimits.images} 张图片、${omniLimits.videos} 个视频、${omniLimits.audios} 个音频；首尾帧不参与生成。` : "指定首帧后生成；普通参考素材不参与生成。"}</div></div> : null;
     const frameReferencesEnabled = (!omniLimits || referenceMode === "frames") && (Boolean(config.videoWorkflowRef) || supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model })));
     const magi2 = !config.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(config, model) === "apimart";
@@ -2279,6 +2321,7 @@ function HistoryLogCard({ log, index, selected, active, syncing, onSelectedChang
                     <Tag className="m-0 text-[10px]">数量 {log.taskCount || 1}</Tag>
                     <Tag className="m-0 text-[10px]">{formatDuration(log.durationMs)}</Tag>
                 </div>
+                <VideoBillingSummary task={log.task} />
                 {log.error ? <div className="flex items-start justify-between gap-2 rounded-md bg-red-100 px-2 py-1 text-red-600 dark:bg-red-950/40 dark:text-red-300"><span className="line-clamp-2 min-w-0">{log.error}</span><Button size="small" type="text" className="!h-auto !p-0 text-xs" onClick={() => setDetailOpen(true)}>详情</Button></div> : null}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
@@ -2294,6 +2337,11 @@ function HistoryLogCard({ log, index, selected, active, syncing, onSelectedChang
             </Modal>
         </div>
     );
+}
+
+function VideoBillingSummary({ task }: { task?: VideoResponse }) {
+    const billing = videoBillingSummary(task);
+    return billing ? <div className="space-y-1 rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground"><div className="font-medium">{billing.label}</div><div>{billing.detail}</div></div> : null;
 }
 
 function VideoMetaBar({ video, syncing, onDownload, onSync, onSaveAsset }: { video: GeneratedVideo; index: number; syncing: boolean; onDownload: (video: GeneratedVideo) => void; onSync: (video: GeneratedVideo) => void; onSaveAsset: (video: GeneratedVideo) => void }) {
@@ -2337,6 +2385,7 @@ function TaskInfo({ item, error, onCopyPrompt }: { item: GenerationResult; error
                 <Tag className="m-0">数量 {item.taskCount || 1}</Tag>
                 {item.durationMs ? <Tag className="m-0">{formatDuration(item.durationMs)}</Tag> : null}
             </div>
+            <VideoBillingSummary task={item.task} />
             {error ? <div className="rounded-md bg-red-100 px-2 py-1.5 text-red-600 dark:bg-red-950/40 dark:text-red-300">{error}</div> : null}
         </div>
     );
@@ -2431,21 +2480,24 @@ function formatLogTime(value: number) {
     return new Date(value).toLocaleString("zh-CN", { hour12: false });
 }
 
-async function replaceStoredVideoHistory(logs: GenerationLog[]) {
-    if (typeof window === "undefined") return;
-    await persistStoredVideoLogs(logs);
+async function replaceStoredVideoHistory(logs: GenerationLog[], active: () => boolean = () => true) {
+    if (typeof window === "undefined" || !active()) return;
+    await persistStoredVideoLogs(logs, active);
+    if (!active()) return;
     const keepIds = new Set(logs.map((log) => log.id));
     const storedKeys = await logStore.keys();
-    await Promise.all(storedKeys.filter((key) => !keepIds.has(key)).map((key) => logStore.removeItem(key)));
+    if (!active()) return;
+    await Promise.all(storedKeys.filter((key) => !keepIds.has(key)).map((key) => active() ? logStore.removeItem(key) : Promise.resolve()));
 }
 
-async function persistStoredVideoLogs(logs: GenerationLog[]) {
-    if (typeof window === "undefined" || !logs.length) return;
+async function persistStoredVideoLogs(logs: GenerationLog[], active: () => boolean = () => true) {
+    if (typeof window === "undefined" || !logs.length || !active()) return;
     await Promise.all(
         logs.map(async (log) => {
+            if (!active()) return;
             const serialized = serializeLog(log);
             const current = await logStore.getItem<GenerationLog>(log.id);
-            if (current && JSON.stringify(current) === JSON.stringify(serialized)) return;
+            if (!active() || current && JSON.stringify(current) === JSON.stringify(serialized)) return;
             await logStore.setItem(log.id, serialized);
         }),
     );
@@ -2599,7 +2651,7 @@ function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): Genera
 
 function mergeBackendTaskIntoLog(existing: GenerationLog | undefined, incoming: GenerationLog, task: VideoResponse): GenerationLog {
     if (!existing) return incoming;
-    if (existing.status === "停止中" || existing.status === "已停止") return existing;
+    if (existing.status === "停止中" || existing.status === "已停止") return task.billingStatus ? { ...existing, task: { ...existing.task!, ...videoBillingFields(task) } } : existing;
     const durationMs = Math.max(existing.durationMs || 0, incoming.durationMs || 0);
     const baseConfig = { ...existing.config, videoChannelId: incoming.config.videoChannelId || existing.config.videoChannelId, activeChannelId: incoming.config.activeChannelId || existing.config.activeChannelId };
     const providerWorkflowRef = existing.providerWorkflowRef || incoming.providerWorkflowRef;

@@ -11,8 +11,8 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
-	"sort"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -50,8 +50,21 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	if err != nil {
 		return model.Settings{}, err
 	}
-	if settings.Private.PricingMultiplier != 0 && !validPricingMultiplier(settings.Private.PricingMultiplier) { return model.Settings{}, fmt.Errorf("售价倍率必须大于 0 且不超过 1000") }
+	if settings.Private.PricingMultiplier != 0 && !validPricingMultiplier(settings.Private.PricingMultiplier) {
+		return model.Settings{}, fmt.Errorf("售价倍率必须大于 0 且不超过 1000")
+	}
 	settings = normalizeSettings(settings)
+	for _, price := range settings.Public.ModelChannel.ModelCosts {
+		if price.BillingMode == "" {
+			continue
+		}
+		if price.BillingMode != "fal_actual" || price.Model != geminiActualVideoModel || !validPricingMultiplier(price.BillingMultiplier) || price.Credits <= 0 {
+			return model.Settings{}, fmt.Errorf("官方账单计费需要有效的模型、倍率和预扣秒价，请重新同步价格")
+		}
+		if _, err := actualVideoBillingMultiplier(settings.Public.ModelChannel.ModelCosts, price.Model); err != nil {
+			return model.Settings{}, err
+		}
+	}
 	if err := validateHomepageSetting(settings.Public.Homepage); err != nil {
 		return model.Settings{}, err
 	}
@@ -61,7 +74,9 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
 	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))
 	keepPrivateStorageSecrets(&settings, normalizeSettings(saved))
-	if err := prepareRechargeSetting(&settings, saved); err != nil { return model.Settings{}, err }
+	if err := prepareRechargeSetting(&settings, saved); err != nil {
+		return model.Settings{}, err
+	}
 	if settings.Public.Auth.Casdoor.Enabled {
 		if err := validateCasdoorSetting(settings.Private.Auth.Casdoor); err != nil {
 			return model.Settings{}, err
@@ -69,10 +84,18 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	}
 	for _, channel := range settings.Private.Channels {
 		if channel.StrictContracts && usesMediaContract(channel) {
-			if strings.TrimSpace(channel.ParameterTranslation) != "" { return model.Settings{}, fmt.Errorf("渠道 %s：自定义参数转译请使用独立渠道，暂不能与统一模型适配混用", channel.Name) }
+			if strings.TrimSpace(channel.ParameterTranslation) != "" {
+				return model.Settings{}, fmt.Errorf("渠道 %s：自定义参数转译请使用独立渠道，暂不能与统一模型适配混用", channel.Name)
+			}
 			ready := false
-			for _, name := range channel.Models { if entry := cachedMediaContract(channel, name); entry != nil && entry.Description.Status == "ready" { ready = true } }
-			if !ready { return model.Settings{}, fmt.Errorf("渠道 %s：请先同步模型规范，至少有一个模型完成适配后再启用", channel.Name) }
+			for _, name := range channel.Models {
+				if entry := cachedMediaContract(channel, name); entry != nil && entry.Description.Status == "ready" {
+					ready = true
+				}
+			}
+			if !ready {
+				return model.Settings{}, fmt.Errorf("渠道 %s：请先同步模型规范，至少有一个模型完成适配后再启用", channel.Name)
+			}
 		}
 		if _, err := ParameterTranslationModels(channel.ParameterTranslation); err != nil {
 			return model.Settings{}, fmt.Errorf("渠道 %s：%w", channel.Name, err)
@@ -225,8 +248,14 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 			setting.ModelChannel.ModelCosts[i].Credits = 0
 		}
 		setting.ModelChannel.ModelCosts[i].Credits = normalizeCredits(setting.ModelChannel.ModelCosts[i].Credits)
-		if setting.ModelChannel.ModelCosts[i].InputImageCredits < 0 { setting.ModelChannel.ModelCosts[i].InputImageCredits = 0 }
+		if setting.ModelChannel.ModelCosts[i].InputImageCredits < 0 {
+			setting.ModelChannel.ModelCosts[i].InputImageCredits = 0
+		}
 		setting.ModelChannel.ModelCosts[i].InputImageCredits = normalizeCredits(setting.ModelChannel.ModelCosts[i].InputImageCredits)
+		if setting.ModelChannel.ModelCosts[i].InputTokenCreditsPerMillion < 0 {
+			setting.ModelChannel.ModelCosts[i].InputTokenCreditsPerMillion = 0
+		}
+		setting.ModelChannel.ModelCosts[i].InputTokenCreditsPerMillion = normalizeCredits(setting.ModelChannel.ModelCosts[i].InputTokenCreditsPerMillion)
 	}
 	if setting.ModelChannel.AllowCustomChannel == nil {
 		enabled := true
@@ -273,7 +302,9 @@ func ModelCost(modelName string, resolutions ...string) (float64, error) {
 }
 
 func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting {
-	if setting.PricingMultiplier == 0 { setting.PricingMultiplier = 1.5 }
+	if setting.PricingMultiplier == 0 {
+		setting.PricingMultiplier = 1.5
+	}
 	if setting.Channels == nil {
 		setting.Channels = []model.ModelChannel{}
 	}
@@ -1217,8 +1248,12 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 		modelMetadata := map[string]json.RawMessage{}
 		displays := publishedModelDisplays(channel, models)
 		for _, name := range models {
-			if metadata := PublishedMediaMetadata(channel, name); metadata != nil { modelMetadata[name] = metadata }
-			if display, ok := displays[name]; ok { modelMetadata[name] = mergeModelDisplay(modelMetadata[name], display) }
+			if metadata := PublishedMediaMetadata(channel, name); metadata != nil {
+				modelMetadata[name] = metadata
+			}
+			if display, ok := displays[name]; ok {
+				modelMetadata[name] = mergeModelDisplay(modelMetadata[name], display)
+			}
 			if capability, ok := channel.ModelCapabilities[name]; ok {
 				modelCapabilities[name] = capability
 			}
@@ -1226,7 +1261,7 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 		translated, _ := ParameterTranslationModels(channel.ParameterTranslation)
 		translated = filterEnabledModels(translated, models)
 		result = append(result, model.PublicModelChannelInfo{
-			StrictContracts: channel.StrictContracts,
+			StrictContracts:            channel.StrictContracts,
 			ParameterTranslationModels: translated,
 			ID:                         channel.ID,
 			Protocol:                   channel.Protocol,
@@ -1239,7 +1274,7 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 			Remark:                     channel.Remark,
 
 			ModelCapabilities: modelCapabilities,
-			ModelMetadata: modelMetadata,
+			ModelMetadata:     modelMetadata,
 		})
 	}
 	return result

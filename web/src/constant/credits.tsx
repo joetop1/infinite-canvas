@@ -16,6 +16,9 @@ export type ModelCreditCost = {
     resolution?: string;
     credits: number;
     inputImageCredits?: number;
+    billingMode?: "fal_actual";
+    billingMultiplier?: number;
+    inputTokenCreditsPerMillion?: number;
 };
 
 export function modelCreditRate(modelCosts: ModelCreditCost[] | undefined, model: string, resolution = "") {

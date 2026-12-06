@@ -14,6 +14,17 @@ const (
 )
 
 type VideoTask struct {
+	BillingMode                  string  `json:"billingMode,omitempty" gorm:"size:32"`
+	BillingMultiplier            float64 `json:"billingMultiplier,omitempty"`
+	BillingChannelFingerprint    string  `json:"-" gorm:"size:64"`
+	ReservedCredits              float64 `json:"reservedCredits,omitempty" gorm:"type:decimal(20,2)"`
+	BillingStatus                string  `json:"billingStatus,omitempty" gorm:"size:32;index:idx_video_billing_due,priority:1;index:idx_user_video_billing,priority:2"`
+	BillingCostNanoUSD           int64   `json:"-"`
+	BillingFinalCredits          float64 `json:"billingFinalCredits,omitempty" gorm:"type:decimal(20,2)"`
+	BillingAmountDue             float64 `json:"billingAmountDue,omitempty" gorm:"type:decimal(20,2)"`
+	BillingSettledAt             string  `json:"billingSettledAt,omitempty" gorm:"size:64"`
+	BillingNextCheckAt           string  `json:"-" gorm:"size:64;index:idx_video_billing_due,priority:2"`
+	BillingError                 string  `json:"-" gorm:"type:text"`
 	ClientTaskID                 string  `json:"clientTaskId,omitempty" gorm:"size:191;index"`
 	RequestFingerprint           string  `json:"-" gorm:"size:64"`
 	Phase                        string  `json:"phase,omitempty" gorm:"size:32;index"`
@@ -23,7 +34,7 @@ type VideoTask struct {
 	RefundedAt                   string  `json:"-" gorm:"size:64"`
 	Hidden                       bool    `json:"-" gorm:"default:false"`
 	ID                           string  `json:"id" gorm:"primaryKey"`
-	UserID                       string  `json:"userId" gorm:"index;index:idx_video_tasks_user_source_status_created_at,priority:1"`
+	UserID                       string  `json:"userId" gorm:"index;index:idx_video_tasks_user_source_status_created_at,priority:1;index:idx_user_video_billing,priority:1"`
 	UserDisplayName              string  `json:"userDisplayName" gorm:"size:191"`
 	Model                        string  `json:"model" gorm:"index"`
 	ChannelID                    string  `json:"channelId" gorm:"index"`

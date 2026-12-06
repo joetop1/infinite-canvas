@@ -20,15 +20,17 @@ import (
 )
 
 type OfficialPriceRow struct {
-	Model         string   `json:"model"`
-	Resolution    string   `json:"resolution"`
-	USD           *float64 `json:"usd,omitempty"`
-	InputImageUSD *float64 `json:"inputImageUsd,omitempty"`
-	Unit          string   `json:"unit"`
-	CanApply      bool     `json:"canApply"`
-	Reason        string   `json:"reason,omitempty"`
-	Details       string   `json:"details,omitempty"`
-	Source        string   `json:"source"`
+	Model                   string   `json:"model"`
+	Resolution              string   `json:"resolution"`
+	USD                     *float64 `json:"usd,omitempty"`
+	InputImageUSD           *float64 `json:"inputImageUsd,omitempty"`
+	BillingMode             string   `json:"billingMode,omitempty"`
+	InputTokenUSDPerMillion *float64 `json:"inputTokenUsdPerMillion,omitempty"`
+	Unit                    string   `json:"unit"`
+	CanApply                bool     `json:"canApply"`
+	Reason                  string   `json:"reason,omitempty"`
+	Details                 string   `json:"details,omitempty"`
+	Source                  string   `json:"source"`
 }
 type falUnitPrice struct {
 	EndpointID string   `json:"endpoint_id"`
@@ -50,6 +52,7 @@ var priceTierPattern = regexp.MustCompile(`(?i)\$\s*([0-9]+(?:\.[0-9]+)?)\s*(?:/
 var grokLiteImagePricePattern = regexp.MustCompile(`(?i)^Priced per second of output video and per input image, by resolution:\s*480p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*720p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*1080p at \$([0-9]+(?:\.[0-9]+)?)/sec\.\s*Each input image costs \$([0-9]+(?:\.[0-9]+)?)\.(?:\s*A ([0-9]+(?:\.[0-9]+)?)-second clip with one input image costs \$([0-9]+(?:\.[0-9]+)?) at 480p,\s*\$([0-9]+(?:\.[0-9]+)?) at 720p,\s*or \$([0-9]+(?:\.[0-9]+)?) at 1080p\.)?$`)
 var grokLiteTextPricePattern = regexp.MustCompile(`(?i)^Priced per second of output video, by resolution:\s*480p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*720p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*1080p at \$([0-9]+(?:\.[0-9]+)?)/sec\.(?:\s*A ([0-9]+(?:\.[0-9]+)?)-second 480p clip costs \$([0-9]+(?:\.[0-9]+)?);\s*720p costs \$([0-9]+(?:\.[0-9]+)?);\s*1080p costs \$([0-9]+(?:\.[0-9]+)?)\.)?$`)
 var inputImagePricePattern = regexp.MustCompile(`(?i)(?:input|reference)\s+images?|(?:per|each)\s+image`)
+var geminiActualPricePattern = regexp.MustCompile(`(?i)^Billing is calculated per second of output video, by resolution\. For 360p, your request will cost \$([0-9]+(?:\.[0-9]+)?) per second; for 720p, \$([0-9]+(?:\.[0-9]+)?) per second; for 1080p, \$([0-9]+(?:\.[0-9]+)?) per second; and for 4K, \$([0-9]+(?:\.[0-9]+)?) per second\. Native audio is included, and the input images are not billed\. A ([0-9]+(?:\.[0-9]+)?)-second 720p clip costs about \$([0-9]+(?:\.[0-9]+)?), and the same clip at 1080p costs about \$([0-9]+(?:\.[0-9]+)?)\. You will also be charged for input tokens at a rate of \$([0-9]+(?:\.[0-9]+)?) per million tokens \(tokens of text / image / video\)\.$`)
 var complexPricePattern = regexp.MustCompile(`(?i)token|megapixel|/mp\b|gpu|compute|discount|promotion|\boff\b|regular rates|resume|additional|extra|input video|reference token|with audio|without audio|audio enabled|voice control|double|draft|november|october|december|\bnov\b|\bdec\b`)
 
 func validPricingMultiplier(value float64) bool {
@@ -126,6 +129,12 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 				}
 			}
 			rows[i] = officialPriceProposal(name, capability, defaultResolution, prices[name], page)
+			for _, row := range rows[i] {
+				if row.BillingMode == "fal_actual" && row.CanApply {
+					rows[i] = officialPriceBillingAccess(rows[i], EnsureFalBillingAccess(callCtx, channel))
+					break
+				}
+			}
 		}(i, name)
 	}
 	workers.Wait()
@@ -134,6 +143,18 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 		result = append(result, batch...)
 	}
 	return result, nil
+}
+
+func officialPriceBillingAccess(rows []OfficialPriceRow, err error) []OfficialPriceRow {
+	if err != nil {
+		for i := range rows {
+			if rows[i].BillingMode == "fal_actual" {
+				rows[i].CanApply = false
+				rows[i].Reason = "官方账单读取权限未验证，无法启用实际成本结算；请配置同时具备模型调用和 BILLING 账单读取权限的 Fal 密钥后重试，保留原价"
+			}
+		}
+	}
+	return rows
 }
 
 func readOfficialPriceResponse(request *http.Request, limit int64) ([]byte, error) {
@@ -225,6 +246,9 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 	}
 	unit := strings.ToLower(strings.TrimSpace(page.Unit))
 	apiUnit := strings.ToLower(strings.TrimSpace(api.Unit))
+	if name == "google/gemini-omni-flash/v1.2/image-to-video" {
+		return geminiActualPriceProposal(row, capability, defaultResolution, api, page)
+	}
 	grokLite := name == "xai/grok-imagine-video/v1.5/lite/image-to-video" || name == "xai/grok-imagine-video/v1.5/lite/text-to-video"
 	grokUnit := grokLite && unit == "units" && apiUnit == "units" && *api.Price > 0
 	video := capability == "video" && (unit == "second" || unit == "seconds" || unit == "video_second" || grokUnit)
@@ -320,6 +344,56 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 		results = append(results, OfficialPriceRow{Model: name, Resolution: key, USD: &price, InputImageUSD: row.InputImageUSD, Unit: row.Unit, CanApply: true, Source: source, Details: page.Details})
 	}
 	return results
+}
+
+// These rates reserve an estimate only. Final charges come from the verified Fal bill.
+func geminiActualPriceProposal(row OfficialPriceRow, capability, defaultResolution string, api falUnitPrice, page falPricePage) []OfficialPriceRow {
+	manual := func(reason string) []OfficialPriceRow { row.Reason = reason; return []OfficialPriceRow{row} }
+	unit, apiUnit := strings.ToLower(strings.TrimSpace(page.Unit)), strings.ToLower(strings.TrimSpace(api.Unit))
+	if unit != "second" && unit != "seconds" && unit != "video_second" || apiUnit != "second" && apiUnit != "seconds" && apiUnit != "video_second" && apiUnit != "video" {
+		return manual("官方视频计费单位无法核对，保留原价")
+	}
+	text := strings.TrimSpace(strings.ReplaceAll(page.Details, "*", ""))
+	match := geminiActualPricePattern.FindStringSubmatch(text)
+	if capability != "video" || match == nil {
+		return manual("无法完整核对视频、输入 token 和图片的计费说明，保留原价")
+	}
+	values := make([]float64, len(match)-1)
+	for i, value := range match[1:] {
+		price, err := strconv.ParseFloat(value, 64)
+		if err != nil || !validOfficialPrice(price) {
+			return manual("官方计费数值无法识别，保留原价")
+		}
+		values[i] = price
+	}
+	if values[4] <= 0 || math.Abs(values[1]*values[4]-values[5]) > .005000001 || math.Abs(values[2]*values[4]-values[6]) > .005000001 {
+		return manual("官方分档与示例费用不一致，保留原价")
+	}
+	tiers := map[string]float64{"360": values[0], "720": values[1], "1080": values[2], "4k": values[3]}
+	lowest := math.Inf(1)
+	for _, price := range tiers {
+		lowest = math.Min(lowest, price)
+	}
+	if math.Abs(lowest-*api.Price) > .0000001 {
+		return manual("分档价格与官方基础价无法对应，保留原价")
+	}
+	zero := 0.0
+	row.BillingMode, row.Unit = "fal_actual", "seconds"
+	row.InputImageUSD, row.InputTokenUSDPerMillion = &zero, &values[7]
+	resolution := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(defaultResolution)), "p")
+	if value, ok := tiers[resolution]; ok {
+		row.USD, row.CanApply = &value, true
+	} else {
+		row.Reason = "未确认默认分辨率，默认价保留；可同步下列分辨率"
+	}
+	rows := []OfficialPriceRow{row}
+	for _, resolution := range []string{"360", "720", "1080", "4k"} {
+		price := tiers[resolution]
+		tier := row
+		tier.Resolution, tier.USD, tier.CanApply, tier.Reason = resolution, &price, true, ""
+		rows = append(rows, tier)
+	}
+	return rows
 }
 
 // Accept only the reviewed grammar, with a complete tier list and one image fee.
