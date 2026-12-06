@@ -10,6 +10,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
+import { OfficialPriceSync } from "./components/official-price-sync";
 import { resolveAnnouncements } from "@/lib/announcements";
 import { AnnouncementSettingsFields } from "./components/announcement-settings-fields";
 import { resolveHomepage } from "@/lib/homepage";
@@ -536,6 +537,13 @@ export default function AdminSettingsPage() {
                                     </Col>
                                     <Col span={24}>
                                         <Typography.Title level={5}>模型／工作流算力点</Typography.Title>
+                                        <OfficialPriceSync onApply={(next, multiplier) => {
+                                            setModelCosts(next);
+                                            setJsonText(previous => {
+                                                try { return { ...previous, private: JSON.stringify({ ...JSON.parse(previous.private), pricingMultiplier: multiplier }, null, 2) }; }
+                                                catch { return previous; }
+                                            });
+                                        }} />
                                         <Table
                                             rowKey="key"
                                             pagination={false}
@@ -1237,6 +1245,7 @@ function normalizeModelCosts(items: Partial<AdminSettings["public"]["modelChanne
 
 function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
     return {
+        pricingMultiplier: setting.pricingMultiplier ?? 1.5,
         recharge: normalizeRechargeSettings(setting.recharge),
         channels: (setting.channels || []).map(normalizeChannel),
         promptSync: {

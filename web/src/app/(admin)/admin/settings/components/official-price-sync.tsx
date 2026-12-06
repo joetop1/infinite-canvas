@@ -1,0 +1,169 @@
+"use client";
+
+import { useState } from "react";
+import { App, Button, Form, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd";
+import { RefreshCw } from "lucide-react";
+import { fetchChannelPrices, type AdminModelChannel, type AdminModelCost, type AdminSettings, type OfficialPriceRow } from "@/services/api/admin";
+import { useUserStore } from "@/stores/use-user-store";
+import { applyOfficialPrices, currentModelPrice, priceCredits, priceRowKey } from "../official-price-sync";
+
+const billingUnits: Record<string, string> = { seconds: "秒", second: "秒", video_second: "秒", image: "张", images: "张", request: "次", requests: "次" };
+
+export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost[], multiplier: number) => void }) {
+    const form = Form.useFormInstance<AdminSettings>();
+    const token = useUserStore((state) => state.token);
+    const { message } = App.useApp();
+    const channels: AdminModelChannel[] = Form.useWatch(["private", "channels"], { form, preserve: true }) || [];
+    const costs: AdminModelCost[] = Form.useWatch(["public", "modelChannel", "modelCosts"], { form, preserve: true }) || [];
+    const savedMultiplier = Form.useWatch(["private", "pricingMultiplier"], { form, preserve: true }) ?? 1.5;
+    const [open, setOpen] = useState(false);
+    const [channelIndex, setChannelIndex] = useState<number>();
+    const [multiplier, setMultiplier] = useState(1.5);
+    const [rows, setRows] = useState<OfficialPriceRow[]>([]);
+    const [selected, setSelected] = useState<string[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [fetchedAt, setFetchedAt] = useState("");
+    const choices = channels.flatMap((channel, index) => (channel.protocol === "fal" && channel.enabled !== false ? [{ label: channel.name || `Fal 渠道 ${index + 1}`, value: index }] : []));
+    const validMultiplier = Number.isFinite(multiplier) && multiplier > 0 && multiplier <= 1000;
+
+    const load = async () => {
+        if (!token || channelIndex === undefined) return;
+        const channel = channels[channelIndex];
+        const allowed: string[] = form.getFieldValue(["public", "modelChannel", "availableModels"]) || [];
+        const models = [...new Set(channel.models)].filter((name) => !allowed.length || allowed.includes(name));
+        if (!models.length) {
+            message.info("当前渠道没有已公开的模型");
+            return;
+        }
+        setLoading(true);
+        setRows([]);
+        setSelected([]);
+        setFetchedAt("");
+        const result: OfficialPriceRow[] = [];
+        try {
+            for (let start = 0; start < models.length; start += 10) {
+                result.push(...(await fetchChannelPrices(token, { index: channelIndex, channel: { ...channel, models: models.slice(start, start + 10) } })));
+            }
+            setRows(result);
+            setSelected(result.filter((row) => row.canApply).map(priceRowKey));
+            setFetchedAt(new Date().toLocaleString("zh-CN"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "同步官方价格失败");
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const apply = () => {
+        try {
+            const latest = form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [];
+            const next = applyOfficialPrices(latest, rows, multiplier, selected);
+            form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
+            form.setFieldValue(["private", "pricingMultiplier"], multiplier);
+            onApply(next, multiplier);
+            setOpen(false);
+            message.success("已应用到表单，请点击页面顶部“保存设置”后生效");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "应用失败");
+        }
+    };
+
+    return (
+        <>
+            <Space wrap className="mb-4">
+                <Button
+                    icon={<RefreshCw className="size-4" />}
+                    disabled={!choices.length}
+                    onClick={() => {
+                        setMultiplier(savedMultiplier);
+                        setChannelIndex(choices[0]?.value);
+                        setRows([]);
+                        setSelected([]);
+                        setFetchedAt("");
+                        setOpen(true);
+                    }}
+                >
+                    一键同步官方价格
+                </Button>
+                <Typography.Text type="secondary">同步售价倍率：{savedMultiplier} 倍 · 100 算力点 = 1 美元</Typography.Text>
+            </Space>
+            <Modal
+                title="同步官方价格"
+                open={open}
+                width={1100}
+                onCancel={() => {
+                    if (!loading) setOpen(false);
+                }}
+                mask={{ closable: !loading }}
+                closable={!loading}
+                onOk={apply}
+                okText="应用到表单"
+                okButtonProps={{ disabled: loading || !validMultiplier }}
+                cancelButtonProps={{ disabled: loading }}
+            >
+                <div className="mb-4 rounded-lg border border-border bg-muted p-3 text-foreground">
+                    <p className="font-medium">售价 = 官方美元单价 × 100 × 售价倍率</p>
+                    <p className="mt-2 text-sm leading-6 text-muted-foreground">只更新勾选的价格。应用后需保存设置；倍率会一同保存，修改倍率后需重新同步并保存才会改变用户售价。</p>
+                </div>
+                <Space wrap className="mb-4">
+                    <Select
+                        aria-label="官方价格同步渠道"
+                        placeholder="选择 Fal 渠道"
+                        value={channelIndex}
+                        options={choices}
+                        disabled={loading}
+                        className="!w-56"
+                        onChange={(value) => {
+                            setChannelIndex(value);
+                            setRows([]);
+                            setSelected([]);
+                            setFetchedAt("");
+                        }}
+                    />
+                    <label className="flex items-center gap-2">
+                        售价倍率
+                        <InputNumber aria-label="售价倍率" min={0.01} max={1000} precision={4} step={0.1} value={multiplier} status={validMultiplier ? undefined : "error"} onChange={(value) => setMultiplier(value ?? 0)} />
+                    </label>
+                    <Button loading={loading} onClick={() => void load()} disabled={channelIndex === undefined}>
+                        读取官方价格
+                    </Button>
+                </Space>
+                <Table<OfficialPriceRow>
+                    rowKey={priceRowKey}
+                    dataSource={rows}
+                    loading={loading}
+                    size="small"
+                    pagination={false}
+                    scroll={{ x: 900, y: 420 }}
+                    locale={{ emptyText: "选择渠道后读取官方价格；也可只修改倍率后应用保存" }}
+                    rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys.map(String)), getCheckboxProps: (row) => ({ disabled: !row.canApply }) }}
+                    expandable={{ expandedRowRender: (row) => <div className="whitespace-pre-wrap text-sm">{row.details || "官方未提供可核对的详细说明。"}</div> }}
+                    columns={[
+                        {
+                            title: "模型 / 官方说明",
+                            dataIndex: "model",
+                            width: 270,
+                            render: (_, row) => (
+                                <a className="break-all" href={row.source} target="_blank" rel="noreferrer">
+                                    {row.model}
+                                </a>
+                            ),
+                        },
+                        { title: "分辨率", dataIndex: "resolution", width: 100, render: (value) => value || "默认价" },
+                        {
+                            title: "官方成本",
+                            width: 130,
+                            render: (_, row) => (row.usd === undefined ? "待核对" : `$${row.usd} / ${billingUnits[row.unit] || row.unit}`),
+                        },
+                        { title: "当前算力点", width: 100, render: (_, row) => currentModelPrice(costs, row) ?? "未设置" },
+                        { title: "新算力点", width: 100, render: (_, row) => (row.canApply && row.usd !== undefined && validMultiplier ? priceCredits(row.usd, multiplier) : "保留原价") },
+                        { title: "同步状态", width: 250, render: (_, row) => (row.canApply ? <Tag color="success">可同步</Tag> : <Typography.Text type="secondary">{row.reason}</Typography.Text>) },
+                    ]}
+                />
+                <Typography.Paragraph type="secondary" className="!mt-3 !mb-0">
+                    {fetchedAt ? `读取时间：${fetchedAt}。` : ""}促销、音频附加费、token、像素等条件计费无法准确换算时保留原价；展开行可查看官方原文。
+                </Typography.Paragraph>
+            </Modal>
+        </>
+    );
+}

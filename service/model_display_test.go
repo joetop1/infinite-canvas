@@ -39,3 +39,19 @@ func TestFalModelDisplayRejectsUnsafeThumbnailAndMalformedResponse(t *testing.T)
 		t.Fatal("malformed response accepted")
 	}
 }
+
+func TestModelDisplayChineseDescriptionsFollowReviewedSource(t *testing.T) {
+	for source, translated := range modelDescriptionZH {
+		if source == "" || translated == "" || localizedModelDescription(source) != translated {
+			t.Fatal("invalid reviewed translation")
+		}
+		data, _ := json.Marshal(map[string]any{"models": []any{map[string]any{"endpoint_id": "demo", "metadata": map[string]any{"description": source}}}})
+		rows, err := decodeFalModelDisplays(data, []string{"demo"})
+		if err != nil || rows["demo"].Description != translated {
+			t.Fatal("catalog did not use Chinese description")
+		}
+	}
+	if localizedModelDescription("New official description") != "New official description" {
+		t.Fatal("unreviewed copy must retain its original")
+	}
+}

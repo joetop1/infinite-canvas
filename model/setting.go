@@ -202,6 +202,7 @@ type PublicLinuxDoAuthSetting struct {
 
 // PrivateSetting 私有配置。
 type PrivateSetting struct {
+	PricingMultiplier float64 `json:"pricingMultiplier"`
 	Recharge CasdoorRechargeSetting `json:"recharge"`
 	Channels   []ModelChannel        `json:"channels"`
 	PromptSync PromptSyncSetting     `json:"promptSync"`

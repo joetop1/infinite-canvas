@@ -285,6 +285,7 @@ export type AdminStorageProvider = {
 };
 
 export type AdminPrivateSettings = {
+    pricingMultiplier?: number;
     recharge?: import("@/services/api/recharge").RechargeSettings;
     channels: AdminModelChannel[];
     promptSync: {
@@ -401,4 +402,9 @@ export type StorageCapacityResult = {
 
 export async function measureAdminStorageProvider(token: string, payload: { index: number; provider: AdminStorageProvider }) {
     return apiPost<StorageCapacityResult>("/api/admin/storage/measure", payload, token);
+}
+
+export type OfficialPriceRow = { model: string; resolution: string; usd?: number; unit: string; canApply: boolean; reason?: string; details?: string; source: string };
+export async function fetchChannelPrices(token: string, payload: AdminChannelActionRequest) {
+    return apiPost<OfficialPriceRow[]>("/api/admin/settings/channel-prices", payload, token);
 }

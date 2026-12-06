@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,26 @@ import (
 
 	"github.com/tigerowo/infinite-canvas/model"
 )
+
+// Translations are keyed by the reviewed original text so changed descriptions
+// fall back to the new official copy instead of displaying a stale translation.
+//
+//go:embed model-descriptions.zh.json
+var modelDescriptionZHData []byte
+var modelDescriptionZH = func() map[string]string {
+	result := map[string]string{}
+	if err := json.Unmarshal(modelDescriptionZHData, &result); err != nil {
+		panic(err)
+	}
+	return result
+}()
+
+func localizedModelDescription(source string) string {
+	if translated := modelDescriptionZH[strings.TrimSpace(source)]; translated != "" {
+		return translated
+	}
+	return source
+}
 
 // Only presentation fields from the public catalog reach public settings.
 type modelDisplay struct {
@@ -130,7 +151,7 @@ func decodeFalModelDisplays(data []byte, names []string) (map[string]modelDispla
 		if u, err := url.Parse(m.ThumbnailURL); err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
 			thumbnail = u.String()
 		}
-		result[row.EndpointID] = modelDisplay{m.DisplayName, m.Description, thumbnail, m.Tags, m.Category}
+		result[row.EndpointID] = modelDisplay{m.DisplayName, localizedModelDescription(m.Description), thumbnail, m.Tags, m.Category}
 	}
 	return result, nil
 }

@@ -50,6 +50,7 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	if err != nil {
 		return model.Settings{}, err
 	}
+	if settings.Private.PricingMultiplier != 0 && !validPricingMultiplier(settings.Private.PricingMultiplier) { return model.Settings{}, fmt.Errorf("售价倍率必须大于 0 且不超过 1000") }
 	settings = normalizeSettings(settings)
 	if err := validateHomepageSetting(settings.Public.Homepage); err != nil {
 		return model.Settings{}, err
@@ -284,6 +285,7 @@ func ModelCost(modelName string, resolutions ...string) (float64, error) {
 }
 
 func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting {
+	if setting.PricingMultiplier == 0 { setting.PricingMultiplier = 1.5 }
 	if setting.Channels == nil {
 		setting.Channels = []model.ModelChannel{}
 	}
