@@ -225,6 +225,8 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 			setting.ModelChannel.ModelCosts[i].Credits = 0
 		}
 		setting.ModelChannel.ModelCosts[i].Credits = normalizeCredits(setting.ModelChannel.ModelCosts[i].Credits)
+		if setting.ModelChannel.ModelCosts[i].InputImageCredits < 0 { setting.ModelChannel.ModelCosts[i].InputImageCredits = 0 }
+		setting.ModelChannel.ModelCosts[i].InputImageCredits = normalizeCredits(setting.ModelChannel.ModelCosts[i].InputImageCredits)
 	}
 	if setting.ModelChannel.AllowCustomChannel == nil {
 		enabled := true
@@ -263,25 +265,11 @@ func ModelCost(modelName string, resolutions ...string) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	modelName = strings.TrimSpace(modelName)
 	resolution := ""
 	if len(resolutions) > 0 {
-		resolution = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(resolutions[0])), "p")
+		resolution = resolutions[0]
 	}
-	defaultCredits := 0.0
-	for _, item := range normalizePublicSetting(settings.Public).ModelChannel.ModelCosts {
-		if item.Model != modelName {
-			continue
-		}
-		if item.Resolution == "" {
-			defaultCredits = item.Credits
-			continue
-		}
-		if strings.TrimSuffix(strings.ToLower(item.Resolution), "p") == resolution {
-			return item.Credits, nil
-		}
-	}
-	return defaultCredits, nil
+	return modelCostForResolution(normalizePublicSetting(settings.Public).ModelChannel.ModelCosts, modelName, resolution).Credits, nil
 }
 
 func normalizePrivateSetting(setting model.PrivateSetting) model.PrivateSetting {

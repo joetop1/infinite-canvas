@@ -41,3 +41,13 @@ test("zero price stays zero; default last row and tier first row match backend b
     assert.throws(() => applyOfficialPrices([], [], 0, []));
     assert.throws(() => applyOfficialPrices([], [], NaN, []));
 });
+
+test("video and input-image prices use one multiplier and apply as one selected rate", () => {
+    const combo = { ...row, model: "grok", usd: 0.03, inputImageUsd: 0.01 };
+    const current = [{ model: "grok", resolution: "720", credits: 9, inputImageCredits: 3 }, { model: "grok", resolution: "1080", credits: 42, inputImageCredits: 3 }];
+    assert.deepEqual(applyOfficialPrices(current, [combo], 1.5, [priceRowKey(combo)]), [current[1], { model: "grok", resolution: "720", credits: 4.5, inputImageCredits: 1.5 }]);
+    assert.deepEqual(applyOfficialPrices([], [combo], 2, [priceRowKey(combo)]), [{ model: "grok", resolution: "720", credits: 6, inputImageCredits: 2 }]);
+    assert.deepEqual(applyOfficialPrices(current, [combo], 1.5, []), current);
+    assert.deepEqual(applyOfficialPrices(current, [{ ...combo, inputImageUsd: NaN }], 1.5, [priceRowKey(combo)]), current);
+    assert.deepEqual(applyOfficialPrices([], [{ ...combo, inputImageUsd: 0 }], 1.5, [priceRowKey(combo)]), [{ model: "grok", resolution: "720", credits: 4.5, inputImageCredits: 0 }]);
+});

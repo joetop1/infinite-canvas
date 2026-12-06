@@ -76,3 +76,9 @@ test("official display fields survive pending status and are searchable", () => 
         ["movie"],
     );
 });
+
+test("catalog keeps each video resolution and its input-image fee together", () => {
+    const s = fixture();
+    s.modelCosts = [{ model: "movie", credits: 4.5, inputImageCredits: 1.5 }, { model: "movie", resolution: "480", credits: 3, inputImageCredits: 1.5 }, { model: "movie", resolution: "720", credits: 4.5, inputImageCredits: 1.5 }];
+    assert.deepEqual(buildModelCatalog(s).find((row) => row.id === "movie")?.prices, [{ label: "默认", credits: 4.5, inputImageCredits: 1.5 }, { label: "480", credits: 3, inputImageCredits: 1.5 }, { label: "720", credits: 4.5, inputImageCredits: 1.5 }]);
+});

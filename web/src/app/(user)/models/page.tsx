@@ -180,7 +180,7 @@ export default function ModelsPage() {
                                                 {model.prices.map((price) => (
                                                     <div key={price.label} className="flex items-start justify-between gap-4">
                                                         <span className="text-muted-foreground">{price.label === "默认" && model.category === "video" ? "默认 / 其他分辨率" : price.label}</span>
-                                                        <span className="shrink-0 font-medium tabular-nums">{price.credits === null ? "未设置" : numberFormat.format(price.credits)}</span>
+                                                        <span className="text-right font-medium tabular-nums">{price.credits === null ? "未设置" : numberFormat.format(price.credits)}{price.inputImageCredits !== undefined ? <span className="mt-1 block text-xs font-normal text-muted-foreground">+ {numberFormat.format(price.inputImageCredits)} 点 / 张输入图</span> : null}</span>
                                                     </div>
                                                 ))}
                                             </div>

@@ -226,6 +226,7 @@ export type AdminModelCost = {
     model: string;
     resolution?: string;
     credits: number;
+    inputImageCredits?: number;
 };
 
 export type AdminPublicModelChannelInfo = {
@@ -404,7 +405,7 @@ export async function measureAdminStorageProvider(token: string, payload: { inde
     return apiPost<StorageCapacityResult>("/api/admin/storage/measure", payload, token);
 }
 
-export type OfficialPriceRow = { model: string; resolution: string; usd?: number; unit: string; canApply: boolean; reason?: string; details?: string; source: string };
+export type OfficialPriceRow = { model: string; resolution: string; usd?: number; inputImageUsd?: number; unit: string; canApply: boolean; reason?: string; details?: string; source: string };
 export async function fetchChannelPrices(token: string, payload: AdminChannelActionRequest) {
     return apiPost<OfficialPriceRow[]>("/api/admin/settings/channel-prices", payload, token);
 }

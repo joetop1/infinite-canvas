@@ -25,7 +25,7 @@ export type CatalogModel = {
     status: "ready" | "pending" | "syncing";
     reason: string;
     tags: string[];
-    prices: Array<{ label: string; credits: number | null }>;
+    prices: Array<{ label: string; credits: number | null; inputImageCredits?: number }>;
 };
 
 const typeLabels: Record<string, string> = {
@@ -60,7 +60,7 @@ function thumbnailURL(value?: string) {
 function modelPrices(id: string, category: ModelCapability, costs: AdminModelCost[]) {
     const rows = costs.filter((row) => row.model.trim() === id);
     const base = rows.filter((row) => !row.resolution?.trim()).at(-1);
-    const prices: CatalogModel["prices"] = [{ label: "默认", credits: base?.credits ?? null }];
+    const prices: CatalogModel["prices"] = [{ label: "默认", credits: base?.credits ?? null, ...(category === "video" && base?.inputImageCredits !== undefined ? { inputImageCredits: base.inputImageCredits } : {}) }];
     // The server matches resolution prices only for video requests. Its first
     // matching resolution wins; its last default row supplies the fallback.
     if (category === "video") {
@@ -71,7 +71,7 @@ function modelPrices(id: string, category: ModelCapability, costs: AdminModelCos
             const key = resolution.toLowerCase().replace(/p$/, "");
             if (seen.has(key)) continue;
             seen.add(key);
-            prices.push({ label: resolution, credits: row.credits });
+            prices.push({ label: resolution, credits: row.credits, ...(row.inputImageCredits === undefined ? {} : { inputImageCredits: row.inputImageCredits }) });
         }
     }
     return prices;

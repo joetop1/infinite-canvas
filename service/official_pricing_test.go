@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +67,91 @@ func TestOfficialPricePageDecodesDataWithoutExecutingScripts(t *testing.T) {
 	}
 	if _, err := parseFalPricePage([]byte("<script>self.__next_f.push("+string(frame)+")</script>"), "other"); err == nil {
 		t.Fatal("other model pricing accepted")
+	}
+}
+
+const grokLiteImageDetails = "Priced per second of output video and per input image, by resolution: **480p** at **$0.02**/sec, **720p** at **$0.03**/sec, **1080p** at **$0.14**/sec. Each input image costs **$0.01**. A 5-second clip with one input image costs **$0.11** at 480p, **$0.16** at 720p, or **$0.71** at 1080p."
+const grokLiteTextDetails = "Priced per second of output video, by resolution: **480p** at **$0.02**/sec, **720p** at **$0.03**/sec, **1080p** at **$0.14**/sec. A 5-second 480p clip costs **$0.10**; 720p costs **$0.15**; 1080p costs **$0.70**."
+
+func TestOfficialPriceGrokLiteVideoAndImageStayTogether(t *testing.T) {
+	for _, image := range []bool{true, false} {
+		name, details := "xai/grok-imagine-video/v1.5/lite/text-to-video", grokLiteTextDetails
+		if image {
+			name, details = "xai/grok-imagine-video/v1.5/lite/image-to-video", grokLiteImageDetails
+		}
+		api := falUnitPrice{Price: pricePointer(.01), Currency: "USD", Unit: "units"}
+		page := falPricePage{Details: details, Unit: "units", Price: pricePointer(.01)}
+		rows := officialPriceProposal(name, "video", "720p", api, page)
+		if len(rows) != 4 || !rows[0].CanApply || rows[0].USD == nil || *rows[0].USD != .03 {
+			t.Fatalf("bad Grok default: %#v", rows)
+		}
+		expected := map[string]float64{"": .03, "480": .02, "720": .03, "1080": .14}
+		for _, row := range rows {
+			if !row.CanApply || row.USD == nil || *row.USD != expected[row.Resolution] || row.Unit != "seconds" {
+				t.Fatalf("bad Grok tier: %#v", row)
+			}
+			if image && (row.InputImageUSD == nil || *row.InputImageUSD != .01) || !image && row.InputImageUSD != nil {
+				t.Fatalf("input image component lost or invented: %#v", row)
+			}
+		}
+		unknown := officialPriceProposal(name, "video", "", api, page)
+		if unknown[0].CanApply || !unknown[1].CanApply {
+			t.Fatal("unknown default must leave only explicit tiers applicable")
+		}
+	}
+}
+
+func TestOfficialPriceGrokLiteRejectsIncompleteOrChangedFees(t *testing.T) {
+	name := "xai/grok-imagine-video/v1.5/lite/image-to-video"
+	for _, details := range []string{
+		strings.Replace(grokLiteImageDetails, "Each input image costs **$0.01**.", "", 1),
+		strings.Replace(grokLiteImageDetails, "Each input image costs **$0.01**.", "Each input image costs **$0.01**. Each input image costs **$0.02**.", 1),
+		strings.Replace(grokLiteImageDetails, "**$0.11** at 480p", "**$0.10** at 480p", 1),
+		strings.Replace(grokLiteImageDetails, "**1080p** at **$0.14**/sec.", "", 1),
+		grokLiteImageDetails + " Audio costs extra.",
+		grokLiteTextDetails,
+	} {
+		rows := officialPriceProposal(name, "video", "720p", falUnitPrice{Price: pricePointer(.01), Currency: "USD", Unit: "units"}, falPricePage{Details: details, Unit: "units", Price: pricePointer(.01)})
+		if len(rows) != 1 || rows[0].CanApply {
+			t.Fatalf("uncertain Grok fee accepted: %s", details)
+		}
+	}
+	rows := officialPriceProposal("other/image-to-video", "video", "720p", falUnitPrice{Price: pricePointer(.02), Currency: "USD", Unit: "seconds"}, falPricePage{Details: grokLiteImageDetails, Unit: "seconds", Price: pricePointer(.02)})
+	if rows[0].CanApply {
+		t.Fatal("unreviewed combination model accepted")
+	}
+	rows = officialPriceProposal(name, "video", "720p", falUnitPrice{Price: pricePointer(.02), Currency: "USD", Unit: "units"}, falPricePage{Details: grokLiteImageDetails, Unit: "units", Price: pricePointer(.02)})
+	if rows[0].CanApply {
+		t.Fatal("fractional billing units accepted")
+	}
+}
+
+func TestOfficialPricePageSelectsExactVariantAcrossFrames(t *testing.T) {
+	imageName, textName := "xai/grok-imagine-video/v1.5/lite/image-to-video", "xai/grok-imagine-video/v1.5/lite/text-to-video"
+	for _, name := range []string{imageName, textName} {
+		payload := struct {
+			Models  []map[string]any `json:"models"`
+			Billing map[string]any   `json:"publicEndpointBilling"`
+		}{
+			Models: []map[string]any{
+				{"id": imageName, "modelUrl": "https://fal.run/" + imageName, "pricingInfoOverride": grokLiteImageDetails},
+				{"id": textName, "modelUrl": "https://fal.run/" + textName, "pricingInfoOverride": grokLiteTextDetails},
+			},
+			Billing: map[string]any{"endpoint": name, "billing_unit": "units", "price": .01},
+		}
+		data, _ := json.Marshal(payload)
+		chunk := "1:T5,hello2:" + string(data)
+		// A model object can be split across RSC push frames; joining precedes JSON decoding.
+		cut := strings.Index(chunk, "pricingInfoOverride") - 3
+		first, _ := json.Marshal([]any{1, chunk[:cut]})
+		last, _ := json.Marshal([]any{1, chunk[cut:]})
+		page, err := parseFalPricePage([]byte("self.__next_f.push("+string(first)+");self.__next_f.push("+string(last)+");"), name)
+		want := grokLiteTextDetails
+		if name == imageName {
+			want = grokLiteImageDetails
+		}
+		if err != nil || page.Details != want || page.Unit != "units" || page.Price == nil || *page.Price != .01 {
+			t.Fatalf("variant mix-up: %#v %v", page, err)
+		}
 	}
 }

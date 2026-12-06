@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/tigerowo/infinite-canvas/model"
@@ -98,6 +99,16 @@ func normalizeFalDirectBody(raw []byte, contentType string, modelName string, en
 	}
 
 	applyDirectModelParams(out, spec.Params)
+	if endpoint == "/videos" && (spec.ModelPath == "xai/grok-imagine-video/v1.5/lite/image-to-video" || spec.ModelPath == "xai/grok-imagine-video/v1.5/lite/text-to-video") {
+		duration := readDirectString(out["duration"])
+		if duration == "" { duration = "6" }
+		seconds, err := strconv.Atoi(duration)
+		if err != nil || seconds < 1 || seconds > 30 { return nil, errors.New("Grok Lite 视频时长必须为 1～30 秒的整数") }
+		resolution := firstNonEmpty(readDirectString(out["resolution"]), readDirectString(body["resolution_name"]), readDirectString(body["resolution"]), "720p")
+		resolution = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(resolution)), "p")+"p"
+		if resolution != "480p" && resolution != "720p" && resolution != "1080p" { return nil, errors.New("Grok Lite 仅支持 480p、720p 或 1080p") }
+		out["duration"], out["resolution"] = seconds, resolution
+	}
 	if strings.EqualFold(spec.ModelPath, "fal-ai/kling-video/v2.1/master/text-to-video") {
 		if duration := readDirectString(out["duration"]); duration != "" && duration != "5" && duration != "10" {
 			return nil, errors.New("Fal Kling 2.1 Master 文生视频只支持 5 秒或 10 秒，请调整时长")

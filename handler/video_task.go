@@ -93,14 +93,14 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credits := 0.0
-	if userChannelID == "" {
-		credits, err = service.ModelCost(modelName, readAIRequestResolution(body, contentType))
+	billingResolution, billingSeconds := readAIRequestResolution(body, contentType), readAIRequestCount(body, contentType, true)
+	if userChannelID == "" && strings.TrimSpace(channel.ParameterTranslation) != "" {
+		credits, err = service.VideoModelCost(channel, modelName, billingResolution, billingSeconds, nil)
 		if err != nil {
 			log.Printf("AI video read model cost failed: model=%s err=%v", modelName, err)
-			Fail(w, "AI 接口请求失败")
+			FailError(w, err)
 			return
 		}
-		credits *= float64(readAIRequestCount(body, contentType, true))
 	}
 	if channel.StrictContracts && strings.TrimSpace(channel.ParameterTranslation) != "" { Fail(w, "统一模型适配不能与自定义参数转译混用，请使用独立渠道"); return }
 	if serveParameterTranslationVideo(w, r, body, channel, userChannelID, user, credits, startedAt) {
@@ -127,6 +127,10 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestURL := service.BuildModelChannelURL(channel, upstreamPath)
+	if userChannelID == "" {
+		credits, err = service.VideoModelCost(channel, modelName, billingResolution, billingSeconds, body)
+		if err != nil { FailError(w, err); return }
+	}
 	logContext := aiLogContext{
 		StartedAt: startedAt, Endpoint: "/videos", Method: http.MethodPost, Model: modelName,
 		Channel: channel, UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),

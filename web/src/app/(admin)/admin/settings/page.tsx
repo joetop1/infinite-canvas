@@ -554,18 +554,20 @@ export default function AdminSettingsPage() {
                                                     return {
                                                         key: model,
                                                         model,
+                                                        resolution: "",
                                                         label: publicModelLabel(model),
                                                         credits: modelCostCredits(modelCosts, model),
+                                                        inputImageCredits: modelCostSetting(modelCosts, model)?.inputImageCredits,
                                                         kind: "model",
                                                         children: video ? [
-                                                            ...modelCosts.filter((cost) => cost.model === model && cost.resolution).map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, kind: "resolution" })),
-                                                            { key: `${model}:add`, model, label: "", resolution: "", credits: 0, kind: "add" },
+                                                            ...modelCosts.filter((cost) => cost.model === model && cost.resolution).map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, inputImageCredits: cost.inputImageCredits, kind: "resolution" })),
+                                                            { key: `${model}:add`, model, label: "", resolution: "", credits: 0, inputImageCredits: undefined, kind: "add" },
                                                         ] : undefined,
                                                     };
                                                 }),
                                                 ...channels.flatMap((channel) => isWorkflowProtocol(channel.protocol) ? (channel.workflows || []).filter((entry) => entry.enabled && publicWorkflows.includes(`workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`)).map((entry) => {
                                                     const model = `workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`;
-                                                    return { key: model, model, label: `${channel.name} · ${entry.title || entry.workflowId}（工作流）`, credits: modelCostCredits(modelCosts, model), kind: "workflow" };
+                                                    return { key: model, model, resolution: "", label: `${channel.name} · ${entry.title || entry.workflowId}（工作流）`, credits: modelCostCredits(modelCosts, model), inputImageCredits: undefined, kind: "workflow" };
                                                 }) : []),
                                             ]}
                                             columns={[
@@ -613,6 +615,13 @@ export default function AdminSettingsPage() {
                                                                 </span>
                                                             </Space.Compact>
                                                         )
+                                                    ),
+                                                },
+                                                {
+                                                    title: "输入图片附加费（点 / 张）",
+                                                    width: 200,
+                                                    render: (_, item) => item.kind === "add" || item.model !== "xai/grok-imagine-video/v1.5/lite/image-to-video" ? null : (
+                                                        <InputNumber aria-label={`${item.model} ${item.resolution || "默认"} 输入图片单价`} min={0} step={0.01} precision={2} value={item.inputImageCredits ?? 0} onChange={(value) => setModelCost(form, setModelCosts, item.model, item.credits, item.resolution || "", item.resolution || "", Number(value) || 0)} />
                                                     ),
                                                 },
                                             ]}
@@ -1240,7 +1249,7 @@ function normalizePublicSetting(setting: Partial<AdminSettings["public"]> = {}):
 }
 
 function normalizeModelCosts(items: Partial<AdminSettings["public"]["modelChannel"]["modelCosts"][number]>[]) {
-    return items.filter((item) => item.model).map((item) => ({ model: item.model || "", resolution: item.resolution || "", credits: Math.max(0, Number(item.credits) || 0) }));
+    return items.filter((item) => item.model).map((item) => ({ model: item.model || "", resolution: item.resolution || "", credits: Math.max(0, Number(item.credits) || 0), ...(item.inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, Number(item.inputImageCredits) || 0) } : {}) }));
 }
 
 function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
@@ -1332,13 +1341,18 @@ function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChan
 }
 
 function modelCostCredits(items: AdminSettings["public"]["modelChannel"]["modelCosts"], model: string, resolution = "") {
-    return items.find((item) => item.model === model && (item.resolution || "") === resolution)?.credits || 0;
+    return modelCostSetting(items, model, resolution)?.credits || 0;
 }
 
-function setModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, credits: number, resolution = "", previousResolution = resolution) {
+function modelCostSetting(items: AdminModelCost[], model: string, resolution = "") {
+    const matches = items.filter((item) => item.model === model && (item.resolution || "") === resolution);
+    return resolution ? matches[0] : matches.at(-1);
+}
+
+function setModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, credits: number, resolution = "", previousResolution = resolution, inputImageCredits?: number) {
     const current = (form.getFieldValue(["public", "modelChannel", "modelCosts"]) || []) as AdminSettings["public"]["modelChannel"]["modelCosts"];
     const next = current.filter((item) => item.model !== model || (item.resolution || "") !== previousResolution);
-    next.push({ model, resolution, credits: Math.max(0, credits) });
+    next.push({ ...modelCostSetting(current, model, previousResolution), model, resolution, credits: Math.max(0, credits), ...(inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, inputImageCredits) } : {}) });
     form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
     setModelCosts(next);
 }

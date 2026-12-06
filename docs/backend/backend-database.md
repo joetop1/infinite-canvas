@@ -377,6 +377,8 @@ Bridge 持久化请求队列表。普通执行请求由服务端按设备分配�
 
 ### settings
 
+公开配置 `modelChannel.modelCosts` 的每条费率除 `model`、`resolution`、`credits` 外，可包含 `inputImageCredits`（输入图片每张的算力点附加费，省略为 0）。视频费用按秒价 × 时长加图片单价 × 实际输入图数计算，任务保存完整预扣金额用于重放及退款。
+
 系统配置表。`public` 放前端可读取的公开配置，`private` 放仅后端和管理员可读取的私有配置；`agent-skills-initialized` 是默认 Skill 首次初始化标记，避免管理员删除后被启动流程重新创建。配置值都用 JSON。
 
 | 字段 | 类型 | 说明 |

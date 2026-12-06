@@ -12,6 +12,7 @@ import { saveAs } from "file-saver";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { ModelPicker } from "@/components/model-picker";
+import { CreditSymbol, requestCreditCost } from "@/constant/credits";
 import { useAutoDLWorkflow } from "@/hooks/use-autodl-workflow";
 import { getAutoDLCapabilities, isAutoDLConfig, normalizeAutoDLDuration } from "@/lib/autodl";
 import { KlingV26WorkbenchPanel } from "@/app/(user)/video/components/kling-v26-workbench-panel";
@@ -1597,6 +1598,9 @@ function WorkbenchPanel({
     const referenceMode = config.videoReferenceMode || (firstFrame || lastFrame ? "frames" : "omni");
     const pickerUsesFrames = Boolean(omniLimits) && referenceMode === "frames";
     const pickerReferences = { hasImageReferences: pickerUsesFrames ? Boolean(firstFrame || lastFrame) : Boolean(references.length || (!omniLimits && (firstFrame || lastFrame))), hasVideoReferences: !pickerUsesFrames && videoReferences.length > 0, hasAudioReferences: !pickerUsesFrames && audioReferences.length > 0 };
+    const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
+    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, inputImageCount: Number(pickerReferences.hasImageReferences) });
+    const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">预估 <CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点{taskCount > 1 ? `（${taskCount} 个任务）` : ""}</span> : null;
     const referenceModeControl = omniLimits ? <div className="space-y-2"><div className="text-xs opacity-65">生成方式</div><div className="flex gap-2">{(["frames", "omni"] as const).map((mode) => <Button key={mode} type={referenceMode === mode ? "primary" : "default"} onClick={() => updateConfig("videoReferenceMode", mode)}>{mode === "omni" ? "全能参考" : "首尾帧"}</Button>)}</div><div className="text-xs opacity-65">{referenceMode === "omni" ? `最多 ${omniLimits.images} 张图片、${omniLimits.videos} 个视频、${omniLimits.audios} 个音频；首尾帧不参与生成。` : "指定首帧后生成；普通参考素材不参与生成。"}</div></div> : null;
     const frameReferencesEnabled = (!omniLimits || referenceMode === "frames") && (Boolean(config.videoWorkflowRef) || supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model })));
     const magi2 = !config.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(config, model) === "apimart";
@@ -1711,6 +1715,7 @@ function WorkbenchPanel({
                                 {pendingCount ? `${pendingCount} 生成中` : "开始创作"}
                             </Button>
                         </div>
+                        {creditEstimate}
                         {firstFrame || lastFrame || references.length || videoReferences.length || audioReferences.length ? (
                             <div className="grid gap-2">
                                 {firstFrame || lastFrame ? <FrameReferenceStrip firstFrame={firstFrame} lastFrame={lastFrame} compact onUploadFrame={onUploadFrame} onRemoveFrame={onRemoveFrame} /> : null}
@@ -1787,6 +1792,7 @@ function WorkbenchPanel({
                 </WorkbenchSection>
             </div>
             <div className="shrink-0 border-t border-stone-200 p-4 dark:border-stone-800">
+                {creditEstimate ? <div className="mb-2 text-center">{creditEstimate}</div> : null}
                 <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
                     {pendingCount ? `生成中（${pendingCount}）` : "开始生成"}
                 </Button>

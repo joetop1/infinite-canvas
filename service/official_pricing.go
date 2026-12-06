@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,14 +20,15 @@ import (
 )
 
 type OfficialPriceRow struct {
-	Model      string   `json:"model"`
-	Resolution string   `json:"resolution"`
-	USD        *float64 `json:"usd,omitempty"`
-	Unit       string   `json:"unit"`
-	CanApply   bool     `json:"canApply"`
-	Reason     string   `json:"reason,omitempty"`
-	Details    string   `json:"details,omitempty"`
-	Source     string   `json:"source"`
+	Model         string   `json:"model"`
+	Resolution    string   `json:"resolution"`
+	USD           *float64 `json:"usd,omitempty"`
+	InputImageUSD *float64 `json:"inputImageUsd,omitempty"`
+	Unit          string   `json:"unit"`
+	CanApply      bool     `json:"canApply"`
+	Reason        string   `json:"reason,omitempty"`
+	Details       string   `json:"details,omitempty"`
+	Source        string   `json:"source"`
 }
 type falUnitPrice struct {
 	EndpointID string   `json:"endpoint_id"`
@@ -41,9 +43,13 @@ type falPricePage struct {
 	Price    *float64 `json:"price"`
 }
 
+var priceModelObjectPattern = regexp.MustCompile(`\{\s*"id"\s*:`)
 var priceInfoPattern = regexp.MustCompile(`"pricingInfoOverride":("(?:\\.|[^"\\])*")`)
 var priceBillingPattern = regexp.MustCompile(`"publicEndpointBilling":(\{[^{}]*\})`)
 var priceTierPattern = regexp.MustCompile(`(?i)\$\s*([0-9]+(?:\.[0-9]+)?)\s*(?:/s\s*)?(?:(?:per second|for|at)\s*){0,2}(\d{3,4}p|[1248]k)\b`)
+var grokLiteImagePricePattern = regexp.MustCompile(`(?i)^Priced per second of output video and per input image, by resolution:\s*480p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*720p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*1080p at \$([0-9]+(?:\.[0-9]+)?)/sec\.\s*Each input image costs \$([0-9]+(?:\.[0-9]+)?)\.(?:\s*A ([0-9]+(?:\.[0-9]+)?)-second clip with one input image costs \$([0-9]+(?:\.[0-9]+)?) at 480p,\s*\$([0-9]+(?:\.[0-9]+)?) at 720p,\s*or \$([0-9]+(?:\.[0-9]+)?) at 1080p\.)?$`)
+var grokLiteTextPricePattern = regexp.MustCompile(`(?i)^Priced per second of output video, by resolution:\s*480p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*720p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*1080p at \$([0-9]+(?:\.[0-9]+)?)/sec\.(?:\s*A ([0-9]+(?:\.[0-9]+)?)-second 480p clip costs \$([0-9]+(?:\.[0-9]+)?);\s*720p costs \$([0-9]+(?:\.[0-9]+)?);\s*1080p costs \$([0-9]+(?:\.[0-9]+)?)\.)?$`)
+var inputImagePricePattern = regexp.MustCompile(`(?i)(?:input|reference)\s+images?|(?:per|each)\s+image`)
 var complexPricePattern = regexp.MustCompile(`(?i)token|megapixel|/mp\b|gpu|compute|discount|promotion|\boff\b|regular rates|resume|additional|extra|input video|reference token|with audio|without audio|audio enabled|voice control|double|draft|november|october|december|\bnov\b|\bdec\b`)
 
 func validPricingMultiplier(value float64) bool {
@@ -149,6 +155,8 @@ func readOfficialPriceResponse(request *http.Request, limit int64) ([]byte, erro
 // Decode the site's serialized data as JSON; never execute page scripts.
 func parseFalPricePage(html []byte, name string) (falPricePage, error) {
 	result := falPricePage{}
+	scoped, fallback := map[string]bool{}, map[string]bool{}
+	var stream strings.Builder
 	for _, part := range bytes.Split(html, []byte("self.__next_f.push("))[1:] {
 		var frame []json.RawMessage
 		if json.NewDecoder(bytes.NewReader(part)).Decode(&frame) != nil || len(frame) < 2 {
@@ -158,16 +166,14 @@ func parseFalPricePage(html []byte, name string) (falPricePage, error) {
 		if json.Unmarshal(frame[1], &chunk) != nil {
 			continue
 		}
+		stream.WriteString(chunk)
 		for _, match := range priceInfoPattern.FindAllStringSubmatch(chunk, -1) {
 			var details string
 			if json.Unmarshal([]byte(match[1]), &details) == nil && details != "" {
-				if result.Details != "" && result.Details != details {
-					return result, fmt.Errorf("页面含多组计费说明，需人工核对")
-				}
-				result.Details = details
+				fallback[details] = true
 			}
 		}
-		if match := priceBillingPattern.FindStringSubmatch(chunk); len(match) > 1 {
+		for _, match := range priceBillingPattern.FindAllStringSubmatch(chunk, -1) {
 			var billing falPricePage
 			if json.Unmarshal([]byte(match[1]), &billing) == nil && billing.Endpoint == name {
 				result.Endpoint = billing.Endpoint
@@ -175,6 +181,28 @@ func parseFalPricePage(html []byte, name string) (falPricePage, error) {
 				result.Price = billing.Price
 			}
 		}
+	}
+	// RSC text records can precede JSON records without a newline. Decode only model
+	// objects with their own exact ID and URL rather than another variant's price.
+	serialized := stream.String()
+	for _, index := range priceModelObjectPattern.FindAllStringIndex(serialized, -1) {
+		var item struct {
+			ID      string `json:"id"`
+			URL     string `json:"modelUrl"`
+			Details string `json:"pricingInfoOverride"`
+		}
+		if json.NewDecoder(strings.NewReader(serialized[index[0]:])).Decode(&item) == nil && item.ID == name && item.URL == "https://fal.run/"+name && item.Details != "" {
+			scoped[item.Details] = true
+		}
+	}
+	if len(scoped) == 0 {
+		scoped = fallback
+	}
+	if len(scoped) > 1 {
+		return result, fmt.Errorf("页面含多组计费说明，需人工核对")
+	}
+	for details := range scoped {
+		result.Details = details
 	}
 	if result.Endpoint != name || result.Price == nil {
 		return result, fmt.Errorf("未找到该模型的官方计费资料")
@@ -195,23 +223,36 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 	if strings.TrimSpace(page.Details) == "" {
 		return manual("缺少可核对的官方计费说明，保留原价")
 	}
-	if complexPricePattern.MatchString(page.Details) {
-		return manual("含促销、附加费用或条件计费，请核对官方说明后手动设置")
-	}
 	unit := strings.ToLower(strings.TrimSpace(page.Unit))
-	video := capability == "video" && (unit == "second" || unit == "seconds" || unit == "video_second")
+	apiUnit := strings.ToLower(strings.TrimSpace(api.Unit))
+	grokLite := name == "xai/grok-imagine-video/v1.5/lite/image-to-video" || name == "xai/grok-imagine-video/v1.5/lite/text-to-video"
+	grokUnit := grokLite && unit == "units" && apiUnit == "units" && *api.Price > 0
+	video := capability == "video" && (unit == "second" || unit == "seconds" || unit == "video_second" || grokUnit)
 	image := capability == "image" && (unit == "image" || unit == "images")
 	other := (capability == "audio" || capability == "text") && (unit == "request" || unit == "requests")
 	if !video && !image && !other {
 		return manual("官方计费单位无法直接对应当前算力点计费方式，保留原价")
 	}
-	apiUnit := strings.ToLower(strings.TrimSpace(api.Unit))
 	if apiUnit != unit && !(video && (apiUnit == "video" || apiUnit == "second" || apiUnit == "seconds")) && !(image && apiUnit == "image") && !(other && apiUnit == "request") {
 		return manual("官方接口与页面计费单位不一致，需人工核对")
 	}
-	text := strings.ReplaceAll(page.Details, "*", "")
+	text := strings.TrimSpace(strings.ReplaceAll(page.Details, "*", ""))
 	tiers := map[string]float64{}
-	for _, match := range priceTierPattern.FindAllStringSubmatch(text, -1) {
+	if grokLite {
+		var ok bool
+		tiers, row.InputImageUSD, ok = grokLitePrices(name, text)
+		if !video || !ok {
+			return manual("无法完整核对视频及输入图片的计费说明，保留原价")
+		}
+		row.Unit = "seconds"
+	} else if complexPricePattern.MatchString(text) || video && inputImagePricePattern.MatchString(text) {
+		return manual("含促销、附加费用或条件计费，请核对官方说明后手动设置")
+	}
+	matches := priceTierPattern.FindAllStringSubmatch(text, -1)
+	if grokLite {
+		matches = nil
+	} // Keep example totals separate from the reviewed unit-price grammar.
+	for _, match := range matches {
 		var price float64
 		if json.Unmarshal([]byte(match[1]), &price) != nil || !validOfficialPrice(price) {
 			return manual("分辨率价格无法识别，保留原价")
@@ -227,8 +268,23 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 		for _, price := range tiers {
 			lowest = math.Min(lowest, price)
 		}
-		if math.Abs(lowest-*api.Price) > 0.0000001 {
+		if !grokUnit && math.Abs(lowest-*api.Price) > 0.0000001 {
 			return manual("分档价格与官方基础价无法对应，保留原价")
+		}
+		if grokUnit {
+			prices := []float64{}
+			for _, price := range tiers {
+				prices = append(prices, price)
+			}
+			if row.InputImageUSD != nil {
+				prices = append(prices, *row.InputImageUSD)
+			}
+			for _, price := range prices {
+				units := price / *api.Price
+				if math.Abs(units-math.Round(units)) > 0.0000001 {
+					return manual("计费单元与视频或输入图片价格无法对应，保留原价")
+				}
+			}
 		}
 	}
 	if len(tiers) > 0 && !video {
@@ -261,9 +317,55 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 	sort.Strings(keys)
 	for _, key := range keys {
 		price := tiers[key]
-		results = append(results, OfficialPriceRow{Model: name, Resolution: key, USD: &price, Unit: page.Unit, CanApply: true, Source: source, Details: page.Details})
+		results = append(results, OfficialPriceRow{Model: name, Resolution: key, USD: &price, InputImageUSD: row.InputImageUSD, Unit: row.Unit, CanApply: true, Source: source, Details: page.Details})
 	}
 	return results
+}
+
+// Accept only the reviewed grammar, with a complete tier list and one image fee.
+func grokLitePrices(name, text string) (map[string]float64, *float64, bool) {
+	image := strings.HasSuffix(name, "/image-to-video")
+	pattern := grokLiteTextPricePattern
+	if image {
+		pattern = grokLiteImagePricePattern
+	}
+	match := pattern.FindStringSubmatch(text)
+	if match == nil {
+		return nil, nil, false
+	}
+	values := make([]float64, len(match)-1)
+	for i, value := range match[1:] {
+		if value == "" {
+			continue
+		}
+		price, err := strconv.ParseFloat(value, 64)
+		if err != nil || !validOfficialPrice(price) {
+			return nil, nil, false
+		}
+		values[i] = price
+	}
+	tiers := map[string]float64{"480": values[0], "720": values[1], "1080": values[2]}
+	var imagePrice *float64
+	example := 3
+	if image {
+		imagePrice = &values[3]
+		example = 4
+	}
+	if match[example+1] != "" {
+		seconds, surcharge := values[example], 0.0
+		if seconds <= 0 {
+			return nil, nil, false
+		}
+		if imagePrice != nil {
+			surcharge = *imagePrice
+		}
+		for i := 0; i < 3; i++ {
+			if math.Abs(values[i]*seconds+surcharge-values[example+i+1]) > .005000001 {
+				return nil, nil, false
+			}
+		}
+	}
+	return tiers, imagePrice, true
 }
 func validOfficialPrice(value float64) bool {
 	return value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0)
