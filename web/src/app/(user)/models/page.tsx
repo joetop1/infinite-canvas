@@ -16,6 +16,7 @@ export default function ModelsPage() {
     const settings = useConfigStore((state) => state.publicSettings);
     const loading = useConfigStore((state) => state.isPublicSettingsLoading);
     const loadSettings = useConfigStore((state) => state.loadPublicSettings);
+    const [failedCovers, setFailedCovers] = useState<Set<string>>(new Set());
     const [error, setError] = useState(false);
     const [keyword, setKeyword] = useState("");
     const [category, setCategory] = useState("all");
@@ -68,7 +69,7 @@ export default function ModelsPage() {
                     </Button>
                 </header>
 
-                {error || (!settings && !loading) ? <Alert type="error" showIcon title="模型配置加载失败" description={settings ? "当前显示上次加载的配置，请刷新重试。" : "请检查网络后点击刷新模型。"} /> : null}
+                {error ? <Alert type="error" showIcon title="模型配置加载失败" description={settings ? "当前显示上次加载的配置，请刷新重试。" : "请检查网络后点击刷新模型。"} /> : null}
                 {settings && !settings.modelChannel.allowUserRemoteChannel ? <Alert type="info" showIcon title="当前站点云端渠道仅向管理员开放，普通账号可使用自己的直连渠道。" /> : null}
 
                 <div className="flex flex-wrap gap-x-8 gap-y-2 border-y border-border py-4 text-sm text-muted-foreground" aria-label="模型统计">
@@ -111,7 +112,7 @@ export default function ModelsPage() {
                     </div>
                 </section>
 
-                {!settings && loading ? (
+                {!settings && !error ? (
                     <div className="flex justify-center py-24">
                         <Spin description="正在加载模型…" />
                     </div>
@@ -121,38 +122,68 @@ export default function ModelsPage() {
                             const Icon = categoryIcons[model.category];
                             const state = statuses[model.status];
                             return (
-                                <article key={model.key} className="flex min-w-0 flex-col rounded-xl border border-border bg-card p-5 text-card-foreground">
-                                    <div className="flex items-center justify-between gap-3">
-                                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                                            <Icon className="size-4" />
-                                            {modelCategories.find((item) => item.value === model.category)?.label}
-                                        </div>
-                                        <Tag color={state.color} className="!m-0">
-                                            {state.label}
-                                        </Tag>
+                                <article key={model.key} className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground">
+                                    <div className="relative aspect-video overflow-hidden border-b border-border bg-muted">
+                                        {model.thumbnail && !failedCovers.has(model.thumbnail) ? (
+                                            <img
+                                                src={model.thumbnail}
+                                                alt={`${model.name} 示例封面`}
+                                                loading="lazy"
+                                                decoding="async"
+                                                referrerPolicy="no-referrer"
+                                                className="h-full w-full object-cover"
+                                                onError={() => setFailedCovers((previous) => new Set(previous).add(model.thumbnail))}
+                                            />
+                                        ) : (
+                                            <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
+                                                <Icon className="size-10 opacity-40" />
+                                                <span className="text-xs">暂无模型封面</span>
+                                            </div>
+                                        )}
                                     </div>
-                                    <h2 className="mt-4 break-words text-lg font-semibold leading-7">{model.name}</h2>
-                                    <p className="mt-1 break-all font-mono text-xs leading-5 text-muted-foreground">{model.id}</p>
-                                    <p className="mt-3 break-words text-sm text-muted-foreground">{model.channel}</p>
-                                    {model.tags.length ? (
-                                        <div className="mt-4 flex flex-wrap gap-2">
-                                            {model.tags.map((tag, i) => (
-                                                <span key={`${i}:${tag}`} className="rounded-md bg-muted px-2 py-1 text-xs leading-5 text-muted-foreground">
-                                                    {tag}
-                                                </span>
-                                            ))}
+                                    <div className="flex flex-1 flex-col p-5">
+                                        <div className="flex items-center justify-between gap-3">
+                                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                                <Icon className="size-4" />
+                                                {modelCategories.find((item) => item.value === model.category)?.label}
+                                            </div>
+                                            <Tag color={state.color} className="!m-0">
+                                                {state.label}
+                                            </Tag>
                                         </div>
-                                    ) : null}
-                                    {model.status !== "ready" ? <p className="mt-4 text-sm leading-6 text-muted-foreground">{model.reason || "适配完成后即可使用。"}</p> : null}
-                                    <div className="mt-auto pt-5">
-                                        <div className="space-y-2 border-t border-border pt-4 text-sm">
-                                            <div className="mb-3 text-xs text-muted-foreground">算力点单价 · {categoryUnits[model.category]}</div>
-                                            {model.prices.map((price) => (
-                                                <div key={price.label} className="flex items-start justify-between gap-4">
-                                                    <span className="text-muted-foreground">{price.label === "默认" && model.category === "video" ? "默认 / 其他分辨率" : price.label}</span>
-                                                    <span className="shrink-0 font-medium tabular-nums">{price.credits === null ? "未设置" : numberFormat.format(price.credits)}</span>
-                                                </div>
-                                            ))}
+                                        <h2 className="mt-4 line-clamp-2 break-words text-lg font-semibold leading-7" title={model.name}>
+                                            {model.name}
+                                        </h2>
+                                        <p className="mt-1 break-all font-mono text-xs leading-5 text-muted-foreground">{model.id}</p>
+                                        <p className="mt-3 line-clamp-3 text-sm leading-6 text-muted-foreground" title={model.description}>
+                                            {model.description}
+                                        </p>
+                                        <p className="mt-2 break-words text-xs text-muted-foreground">{model.channel}</p>
+                                        {model.tags.length ? (
+                                            <div className="mt-4 flex flex-wrap gap-2">
+                                                {model.tags.map((tag, i) => (
+                                                    <span key={`${i}:${tag}`} className="rounded-md bg-muted px-2 py-1 text-xs leading-5 text-muted-foreground">
+                                                        {tag}
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        ) : null}
+                                        <div className="mt-4">
+                                            <Tag icon={<Icon className="inline size-3.5" />} color={model.category === "video" ? "blue" : model.category === "image" ? "purple" : "default"}>
+                                                {model.type}
+                                            </Tag>
+                                        </div>
+                                        {model.status !== "ready" ? <p className="mt-4 text-sm leading-6 text-muted-foreground">{model.reason || "适配完成后即可使用。"}</p> : null}
+                                        <div className="mt-auto pt-5">
+                                            <div className="space-y-2 border-t border-border pt-4 text-sm">
+                                                <div className="mb-3 text-xs text-muted-foreground">算力点单价 · {categoryUnits[model.category]}</div>
+                                                {model.prices.map((price) => (
+                                                    <div key={price.label} className="flex items-start justify-between gap-4">
+                                                        <span className="text-muted-foreground">{price.label === "默认" && model.category === "video" ? "默认 / 其他分辨率" : price.label}</span>
+                                                        <span className="shrink-0 font-medium tabular-nums">{price.credits === null ? "未设置" : numberFormat.format(price.credits)}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
                                         </div>
                                     </div>
                                 </article>

@@ -16,6 +16,9 @@ export type CatalogModel = {
     key: string;
     id: string;
     name: string;
+    description: string;
+    thumbnail: string;
+    type: string;
     channel: string;
     channelKey: string;
     category: ModelCapability;
@@ -24,6 +27,35 @@ export type CatalogModel = {
     tags: string[];
     prices: Array<{ label: string; credits: number | null }>;
 };
+
+const typeLabels: Record<string, string> = {
+    "text-to-image": "文生图",
+    "image-to-image": "图像编辑",
+    "image-editing": "图像编辑",
+    "text-to-video": "文生视频",
+    "image-to-video": "图生视频",
+    "video-to-video": "视频编辑",
+    "reference-to-video": "参考生视频",
+    "keyframes-to-video": "关键帧生视频",
+    "text-to-audio": "文本生成音频",
+    "text-to-speech": "语音合成",
+    "audio-to-audio": "音频处理",
+};
+
+function modelType(id: string, category: ModelCapability, official?: string) {
+    if (official) return typeLabels[official] || official;
+    const suffix = id.split("/").at(-1) || "";
+    return typeLabels[suffix] || (suffix === "edit" ? "图像编辑" : modelCategories.find((item) => item.value === category)!.label + "生成");
+}
+
+function thumbnailURL(value?: string) {
+    try {
+        const url = new URL(value || "");
+        return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : "";
+    } catch {
+        return "";
+    }
+}
 
 function modelPrices(id: string, category: ModelCapability, costs: AdminModelCost[]) {
     const rows = costs.filter((row) => row.model.trim() === id);
@@ -62,8 +94,12 @@ export function buildModelCatalog(settings: AdminPublicModelChannelSettings | un
                     const status: CatalogModel["status"] = contract?.status === "syncing" ? "syncing" : contract?.status === "unadapted" || idError ? "pending" : "ready";
                     const reason = contract?.reason || idError;
                     const name = metadata?.name?.replace(/^[^:]+:\s*/, "") || (category === "image" ? imageModelDisplayName(id, metadata) : category === "video" ? videoModelDisplayName(id) : id);
-                    const tags = status !== "ready" ? [] : category === "image" ? imageModelPickerTags(metadata) : category === "video" ? videoModelPickerTags(id, channel.protocol, metadata) : category === "audio" ? ["音频生成"] : ["文本问答"];
-                    return { key: `${channelKey}:${id}`, id, name, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, prices: modelPrices(id, category, settings.modelCosts) };
+                    const capabilityTags = status !== "ready" ? [] : category === "image" ? imageModelPickerTags(metadata) : category === "video" ? videoModelPickerTags(id, channel.protocol, metadata) : category === "audio" ? ["音频生成"] : ["文本问答"];
+                    const type = modelType(id, category, metadata?.category);
+                    const description = metadata?.description?.trim() || `支持${type}，可用参数与能力见下方标签。`;
+                    const thumbnail = thumbnailURL(metadata?.thumbnail_url);
+                    const tags = [...new Set([...(metadata?.tags || []), ...capabilityTags])];
+                    return { key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, prices: modelPrices(id, category, settings.modelCosts) };
                 });
         })
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.channel.localeCompare(b.channel, "zh-CN"));
@@ -76,6 +112,6 @@ export function filterModelCatalog(models: CatalogModel[], filters: { keyword: s
             (filters.category === "all" || model.category === filters.category) &&
             (filters.channel === "all" || model.channelKey === filters.channel) &&
             (filters.status === "all" || model.status === filters.status) &&
-            (!keyword || [model.name, model.id, model.channel].some((value) => value.toLocaleLowerCase().includes(keyword))),
+            (!keyword || [model.name, model.id, model.channel, model.description, model.type, ...model.tags].some((value) => value.toLocaleLowerCase().includes(keyword))),
     );
 }

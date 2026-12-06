@@ -56,3 +56,23 @@ test("pending/syncing remain distinct and search combines category, channel and 
     assert.equal(filtered[0].reason, "等待适配");
     assert.deepEqual(filterModelCatalog(rows, { keyword: "missing", category: "all", channel: "all", status: "all" }), []);
 });
+
+test("official display fields survive pending status and are searchable", () => {
+    const s = fixture();
+    s.channels[0].modelMetadata = {
+        movie: { name: "Demo Cinema", description: "Precise motion control", thumbnail_url: "https://example.com/cover.jpg", tags: ["cinematic", "fast", "fast"], category: "image-to-video", generation_contract: { version: 1, status: "unadapted" } },
+        picture: { thumbnail_url: "javascript:alert(1)" },
+    };
+    const rows = buildModelCatalog(s);
+    const row = rows.find((item) => item.id === "movie")!;
+    assert.equal(row.name, "Demo Cinema");
+    assert.equal(row.type, "图生视频");
+    assert.equal(row.description, "Precise motion control");
+    assert.equal(row.thumbnail, "https://example.com/cover.jpg");
+    assert.deepEqual(row.tags, ["cinematic", "fast"]);
+    assert.equal(rows.find((item) => item.id === "picture")!.thumbnail, "");
+    assert.deepEqual(
+        filterModelCatalog(rows, { keyword: "cinematic", category: "all", channel: "all", status: "all" }).map((item) => item.id),
+        ["movie"],
+    );
+});

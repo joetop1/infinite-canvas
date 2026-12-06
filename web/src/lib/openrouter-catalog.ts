@@ -3,6 +3,10 @@ export type MediaContract = { version: number; status: "ready" | "unadapted" | "
 export type ProviderModelMetadata = {
     generation_contract?: MediaContract;
     name?: string;
+    description?: string;
+    thumbnail_url?: string;
+    tags?: string[];
+    category?: string;
     architecture?: { input_modalities?: string[]; output_modalities?: string[] };
     supported_resolutions?: string[];
     supported_durations?: number[];

@@ -1225,8 +1225,10 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 		}
 		modelCapabilities := map[string]string{}
 		modelMetadata := map[string]json.RawMessage{}
+		displays := publishedModelDisplays(channel, models)
 		for _, name := range models {
 			if metadata := PublishedMediaMetadata(channel, name); metadata != nil { modelMetadata[name] = metadata }
+			if display, ok := displays[name]; ok { modelMetadata[name] = mergeModelDisplay(modelMetadata[name], display) }
 			if capability, ok := channel.ModelCapabilities[name]; ok {
 				modelCapabilities[name] = capability
 			}
