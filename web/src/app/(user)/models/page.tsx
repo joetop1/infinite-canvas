@@ -1,0 +1,171 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Button, Empty, Input, Select, Spin, Tag } from "antd";
+import { AudioLines, Cpu, ImageIcon, MessageSquare, RefreshCw, Search, Video } from "lucide-react";
+
+import { useConfigStore } from "@/stores/use-config-store";
+import { buildModelCatalog, filterModelCatalog, modelCategories } from "./catalog";
+
+const categoryIcons = { image: ImageIcon, video: Video, audio: AudioLines, text: MessageSquare };
+const categoryUnits = { image: "点 / 张", video: "点 / 秒", audio: "点 / 次", text: "点 / 次" };
+const statuses = { ready: { label: "已接入", color: "success" }, pending: { label: "待适配", color: "warning" }, syncing: { label: "同步中", color: "processing" } } as const;
+const numberFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
+
+export default function ModelsPage() {
+    const settings = useConfigStore((state) => state.publicSettings);
+    const loading = useConfigStore((state) => state.isPublicSettingsLoading);
+    const loadSettings = useConfigStore((state) => state.loadPublicSettings);
+    const [error, setError] = useState(false);
+    const [keyword, setKeyword] = useState("");
+    const [category, setCategory] = useState("all");
+    const [channel, setChannel] = useState("all");
+    const [status, setStatus] = useState("all");
+    const refresh = useCallback(() => {
+        void loadSettings()
+            .then(() => setError(false))
+            .catch(() => setError(true));
+    }, [loadSettings]);
+
+    useEffect(() => {
+        refresh();
+        const onFocus = () => {
+            if (document.visibilityState === "visible") refresh();
+        };
+        const timer = setInterval(onFocus, 60_000);
+        window.addEventListener("focus", onFocus);
+        return () => {
+            clearInterval(timer);
+            window.removeEventListener("focus", onFocus);
+        };
+    }, [refresh]);
+
+    const models = useMemo(() => buildModelCatalog(settings?.modelChannel), [settings]);
+    const filtered = useMemo(() => filterModelCatalog(models, { keyword, category, channel, status }), [models, keyword, category, channel, status]);
+    const channels = useMemo(() => [...new Map(models.map((model) => [model.channelKey, { label: model.channel, value: model.channelKey }])).values()], [models]);
+    const ready = models.filter((model) => model.status === "ready").length;
+    const clearFilters = () => {
+        setKeyword("");
+        setCategory("all");
+        setChannel("all");
+        setStatus("all");
+    };
+
+    return (
+        <main className="h-full overflow-y-auto bg-background text-foreground">
+            <div className="mx-auto max-w-7xl space-y-7 px-4 py-7 md:px-6 md:py-10">
+                <header className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                        <div className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
+                            <Cpu className="size-4" />
+                            站点模型目录
+                        </div>
+                        <h1 className="text-3xl font-semibold tracking-tight">模型广场</h1>
+                        <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">浏览已接入的模型、创作能力与算力点价格，找到适合下一次创作的模型。</p>
+                    </div>
+                    <Button icon={<RefreshCw className="size-4" />} loading={loading} onClick={refresh}>
+                        刷新模型
+                    </Button>
+                </header>
+
+                {error || (!settings && !loading) ? <Alert type="error" showIcon title="模型配置加载失败" description={settings ? "当前显示上次加载的配置，请刷新重试。" : "请检查网络后点击刷新模型。"} /> : null}
+                {settings && !settings.modelChannel.allowUserRemoteChannel ? <Alert type="info" showIcon title="当前站点云端渠道仅向管理员开放，普通账号可使用自己的直连渠道。" /> : null}
+
+                <div className="flex flex-wrap gap-x-8 gap-y-2 border-y border-border py-4 text-sm text-muted-foreground" aria-label="模型统计">
+                    <span>
+                        <strong className="mr-2 text-xl font-semibold text-foreground">{models.length}</strong>模型条目
+                    </span>
+                    <span>
+                        <strong className="mr-2 text-xl font-semibold text-foreground">{ready}</strong>已接入
+                    </span>
+                    <span>
+                        <strong className="mr-2 text-xl font-semibold text-foreground">{models.length - ready}</strong>待适配 / 同步中
+                    </span>
+                    <span>
+                        <strong className="mr-2 text-xl font-semibold text-foreground">{channels.length}</strong>个渠道
+                    </span>
+                </div>
+
+                <section className="space-y-4" aria-label="筛选模型">
+                    <div className="flex flex-col gap-3 md:flex-row">
+                        <Input
+                            aria-label="搜索模型"
+                            placeholder="搜索模型名称、模型 ID 或渠道"
+                            value={keyword}
+                            onChange={(event) => setKeyword(event.target.value)}
+                            allowClear
+                            prefix={<Search className="size-4 text-muted-foreground" />}
+                            className="md:!max-w-md"
+                        />
+                        <Select aria-label="筛选渠道" value={channel} onChange={setChannel} options={[{ label: "全部渠道", value: "all" }, ...channels]} className="w-full md:!w-44" />
+                        <Select aria-label="筛选状态" value={status} onChange={setStatus} options={[{ label: "全部状态", value: "all" }, ...Object.entries(statuses).map(([value, entry]) => ({ value, label: entry.label }))]} className="w-full md:!w-36" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        {[{ value: "all", label: "全部" }, ...modelCategories].map((item) => (
+                            <Button key={item.value} type={category === item.value ? "primary" : "default"} onClick={() => setCategory(item.value)}>
+                                {item.label}
+                                <span className="ml-1 opacity-65">{item.value === "all" ? models.length : models.filter((model) => model.category === item.value).length}</span>
+                            </Button>
+                        ))}
+                        <span className="ml-auto text-sm text-muted-foreground">共 {filtered.length} 个结果</span>
+                    </div>
+                </section>
+
+                {!settings && loading ? (
+                    <div className="flex justify-center py-24">
+                        <Spin description="正在加载模型…" />
+                    </div>
+                ) : filtered.length ? (
+                    <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="模型列表">
+                        {filtered.map((model) => {
+                            const Icon = categoryIcons[model.category];
+                            const state = statuses[model.status];
+                            return (
+                                <article key={model.key} className="flex min-w-0 flex-col rounded-xl border border-border bg-card p-5 text-card-foreground">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                            <Icon className="size-4" />
+                                            {modelCategories.find((item) => item.value === model.category)?.label}
+                                        </div>
+                                        <Tag color={state.color} className="!m-0">
+                                            {state.label}
+                                        </Tag>
+                                    </div>
+                                    <h2 className="mt-4 break-words text-lg font-semibold leading-7">{model.name}</h2>
+                                    <p className="mt-1 break-all font-mono text-xs leading-5 text-muted-foreground">{model.id}</p>
+                                    <p className="mt-3 break-words text-sm text-muted-foreground">{model.channel}</p>
+                                    {model.tags.length ? (
+                                        <div className="mt-4 flex flex-wrap gap-2">
+                                            {model.tags.map((tag, i) => (
+                                                <span key={`${i}:${tag}`} className="rounded-md bg-muted px-2 py-1 text-xs leading-5 text-muted-foreground">
+                                                    {tag}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    ) : null}
+                                    {model.status !== "ready" ? <p className="mt-4 text-sm leading-6 text-muted-foreground">{model.reason || "适配完成后即可使用。"}</p> : null}
+                                    <div className="mt-auto pt-5">
+                                        <div className="space-y-2 border-t border-border pt-4 text-sm">
+                                            <div className="mb-3 text-xs text-muted-foreground">算力点单价 · {categoryUnits[model.category]}</div>
+                                            {model.prices.map((price) => (
+                                                <div key={price.label} className="flex items-start justify-between gap-4">
+                                                    <span className="text-muted-foreground">{price.label === "默认" && model.category === "video" ? "默认 / 其他分辨率" : price.label}</span>
+                                                    <span className="shrink-0 font-medium tabular-nums">{price.credits === null ? "未设置" : numberFormat.format(price.credits)}</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </article>
+                            );
+                        })}
+                    </section>
+                ) : settings ? (
+                    <div className="rounded-xl border border-dashed border-border py-16">
+                        <Empty description={models.length ? "没有找到符合条件的模型" : "站点暂未公开模型"}>{models.length ? <Button onClick={clearFilters}>清除筛选</Button> : null}</Empty>
+                    </div>
+                ) : null}
+                <p className="pb-4 text-xs leading-6 text-muted-foreground">价格读取站点当前算力点配置；视频按秒、图片按张、音频与文本按次展示。同名模型在不同渠道分别列出。页面每分钟自动更新，适配状态不代表实时服务连通性。</p>
+            </div>
+        </main>
+    );
+}

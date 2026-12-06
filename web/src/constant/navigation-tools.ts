@@ -1,4 +1,4 @@
-import { FileText, ImagePlus, Images, Maximize2, Music2, Video } from "lucide-react";
+import { Cpu, FileText, ImagePlus, Images, Maximize2, Music2, Video } from "lucide-react";
 
 export const navigationTools = [
     {
@@ -20,6 +20,11 @@ export const navigationTools = [
         slug: "music",
         label: "音乐创作台",
         icon: Music2,
+    },
+    {
+        slug: "models",
+        label: "模型广场",
+        icon: Cpu,
     },
     {
         slug: "prompts",

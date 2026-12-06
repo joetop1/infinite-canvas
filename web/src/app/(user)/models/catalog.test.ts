@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { AdminPublicModelChannelSettings } from "@/services/api/admin";
+import { buildModelCatalog, filterModelCatalog } from "./catalog";
+const fixture = () =>
+    ({
+        availableModels: [],
+        modelCosts: [],
+        channels: [{ id: "a", name: "主渠道", protocol: "openai", enabled: true, models: ["movie", "picture", "speech"], modelCapabilities: { movie: "video", picture: "image", speech: "audio" } }],
+    }) as unknown as AdminPublicModelChannelSettings;
+
+test("only published models from enabled channels, with separate channel entries", () => {
+    const s = fixture();
+    s.availableModels = ["movie"];
+    s.channels.push({ ...s.channels[0], id: "b" }, { ...s.channels[0], id: "off", enabled: false });
+    const rows = buildModelCatalog(s);
+    assert.equal(rows?.length, 2);
+    assert.equal(new Set(rows.map((row) => row.key)).size, 2);
+    assert.equal(
+        rows.every((row) => row.id === "movie"),
+        true,
+    );
+    s.channels = [];
+    assert.deepEqual(buildModelCatalog(s), []);
+});
+
+test("billing uses last default, first normalized video tier, explicit zero and unknown prices", () => {
+    const s = fixture();
+    s.modelCosts = [
+        { model: "movie", credits: 12 },
+        { model: "movie", credits: 13 },
+        { model: "movie", resolution: "768p", credits: 15 },
+        { model: "movie", resolution: "768P", credits: 99 },
+        { model: "picture", resolution: "4K", credits: 45 },
+        { model: "speech", credits: 0 },
+    ];
+    const rows = buildModelCatalog(s);
+    assert.deepEqual(rows.find((row) => row.id === "movie")?.prices, [
+        { label: "默认", credits: 13 },
+        { label: "768p", credits: 15 },
+    ]);
+    assert.deepEqual(rows.find((row) => row.id === "picture")?.prices, [{ label: "默认", credits: null }]);
+    assert.equal(rows.find((row) => row.id === "speech")?.prices[0].credits, 0);
+});
+
+test("pending/syncing remain distinct and search combines category, channel and status", () => {
+    const s = fixture();
+    s.channels[0].modelMetadata = { movie: { name: "Vendor: Demo Film", generation_contract: { version: 1, status: "unadapted", reason: "等待适配" } }, picture: { generation_contract: { version: 1, status: "syncing" } } };
+    const rows = buildModelCatalog(s);
+    assert.equal(rows.find((row) => row.id === "picture")?.status, "syncing");
+    const filtered = filterModelCatalog(rows, { keyword: " DEMO ", category: "video", channel: "a", status: "pending" });
+    assert.deepEqual(
+        filtered.map((row) => row.id),
+        ["movie"],
+    );
+    assert.equal(filtered[0].reason, "等待适配");
+    assert.deepEqual(filterModelCatalog(rows, { keyword: "missing", category: "all", channel: "all", status: "all" }), []);
+});
