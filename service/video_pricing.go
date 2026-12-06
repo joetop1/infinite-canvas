@@ -36,6 +36,29 @@ func actualVideoBillingMultiplier(costs []model.ModelCost, name string) (float64
 	return multiplier, nil
 }
 
+// Only validated public pricing fields enter this user-facing error.
+func validateActualVideoModelCosts(costs []model.ModelCost) error {
+	for _, price := range costs {
+		if price.BillingMode == "" {
+			continue
+		}
+		if price.BillingMode != "fal_actual" || price.Model != geminiActualVideoModel || !validPricingMultiplier(price.BillingMultiplier) {
+			return safeMessageError{message: "官方账单计费的模型或倍率无效，请重新同步价格"}
+		}
+		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits <= 0 {
+			resolution := price.Resolution
+			if resolution == "" {
+				resolution = "默认价"
+			}
+			return safeMessageError{message: fmt.Sprintf("模型 %s（%s）的预扣秒价必须大于 0，请删除未设置的价格档位或填写秒价", price.Model, resolution)}
+		}
+		if _, err := actualVideoBillingMultiplier(costs, price.Model); err != nil {
+			return safeMessageError{message: err.Error()}
+		}
+	}
+	return nil
+}
+
 func PrepareVideoBilling(ctx context.Context, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (VideoBillingQuote, error) {
 	settings, err := repository.GetSettings()
 	if err != nil {

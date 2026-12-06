@@ -54,16 +54,8 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, fmt.Errorf("售价倍率必须大于 0 且不超过 1000")
 	}
 	settings = normalizeSettings(settings)
-	for _, price := range settings.Public.ModelChannel.ModelCosts {
-		if price.BillingMode == "" {
-			continue
-		}
-		if price.BillingMode != "fal_actual" || price.Model != geminiActualVideoModel || !validPricingMultiplier(price.BillingMultiplier) || price.Credits <= 0 {
-			return model.Settings{}, fmt.Errorf("官方账单计费需要有效的模型、倍率和预扣秒价，请重新同步价格")
-		}
-		if _, err := actualVideoBillingMultiplier(settings.Public.ModelChannel.ModelCosts, price.Model); err != nil {
-			return model.Settings{}, err
-		}
+	if err := validateActualVideoModelCosts(settings.Public.ModelChannel.ModelCosts); err != nil {
+		return model.Settings{}, err
 	}
 	if err := validateHomepageSetting(settings.Public.Homepage); err != nil {
 		return model.Settings{}, err

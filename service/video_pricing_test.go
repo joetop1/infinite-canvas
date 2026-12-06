@@ -2,6 +2,7 @@ package service
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/tigerowo/infinite-canvas/model"
@@ -118,5 +119,28 @@ func TestVideoPricingPreservesSimpleAndZeroPrices(t *testing.T) {
 	costs = append(costs, model.ModelCost{Model: "unknown", Credits: 3, InputImageCredits: 1.5})
 	if _, err := videoModelCost(costs, model.ModelChannel{Protocol: "fal"}, "unknown", "", 5, nil); err == nil {
 		t.Fatal("unknown image billing accepted")
+	}
+}
+
+func TestActualVideoBillingSettingsRejectZeroReserveWithSafeDetail(t *testing.T) {
+	for _, resolution := range []string{"", "1080"} {
+		err := validateActualVideoModelCosts([]model.ModelCost{{Model: geminiActualVideoModel, Resolution: resolution, BillingMode: "fal_actual", BillingMultiplier: 1.5, Credits: 0}})
+		safe, ok := err.(interface{ SafeMessage() string })
+		if !ok || !strings.Contains(safe.SafeMessage(), geminiActualVideoModel) || !strings.Contains(safe.SafeMessage(), "预扣秒价必须大于 0") {
+			t.Fatalf("missing safe actionable validation: %v", err)
+		}
+		if resolution == "" {
+			resolution = "默认价"
+		}
+		if !strings.Contains(safe.SafeMessage(), "（"+resolution+"）") {
+			t.Fatal("missing price tier")
+		}
+	}
+	if err := validateActualVideoModelCosts([]model.ModelCost{{Model: "free-legacy", Credits: 0}, {Model: geminiActualVideoModel, Resolution: "720", Credits: 12.29, BillingMode: "fal_actual", BillingMultiplier: 1.5}}); err != nil {
+		t.Fatal(err)
+	}
+	err := validateActualVideoModelCosts([]model.ModelCost{{Model: geminiActualVideoModel, Credits: 12.29, BillingMode: "fal_actual", BillingMultiplier: 1.5}, {Model: geminiActualVideoModel, Resolution: "720", Credits: 12.29, BillingMode: "fal_actual", BillingMultiplier: 2}})
+	if _, ok := err.(interface{ SafeMessage() string }); !ok {
+		t.Fatal("conflicting factors need a safe validation message")
 	}
 }

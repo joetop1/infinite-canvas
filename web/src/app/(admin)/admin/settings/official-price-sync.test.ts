@@ -65,3 +65,36 @@ test("actual billing selection saves one multiplier across all model rates witho
     assert.deepEqual(applyOfficialPrices(next, [actual], 3, []), next);
     assert.deepEqual(applyOfficialPrices(current, [{ ...actual, inputTokenUsdPerMillion: NaN }], 2, [priceRowKey(actual)]), current);
 });
+
+
+test("actual billing sync removes only the selected model's zero placeholders and retains positive unselected reserves", () => {
+    const actual: OfficialPriceRow = { ...row, model: "omni", usd: 0.1, billingMode: "fal_actual", inputTokenUsdPerMillion: 2 };
+    const current = [
+        { model: "omni", credits: 0 },
+        { model: "omni", resolution: "360", credits: 0 },
+        { model: "omni", resolution: "1080", credits: 33 },
+        { model: "free", credits: 0 },
+        { model: "untouched", resolution: "720", credits: 0, billingMode: "fal_actual" as const, billingMultiplier: 1.5 },
+    ];
+    const next = applyOfficialPrices(current, [actual, { ...actual, resolution: "1080", usd: 0.3 }], 2, [priceRowKey(actual)]);
+    assert.deepEqual(next.filter((rate) => rate.model === "omni"), [
+        { model: "omni", resolution: "1080", credits: 33, billingMode: "fal_actual", billingMultiplier: 2, inputTokenCreditsPerMillion: 400 },
+        { model: "omni", resolution: "720", credits: 20, billingMode: "fal_actual", billingMultiplier: 2, inputTokenCreditsPerMillion: 400 },
+    ]);
+    assert.deepEqual(next.find((rate) => rate.model === "free"), current[3]);
+    assert.deepEqual(next.find((rate) => rate.model === "untouched"), current[4]);
+    assert.deepEqual(applyOfficialPrices(current, [actual], 2, []), current);
+    assert.deepEqual(applyOfficialPrices(current, [{ ...actual, canApply: false }], 2, [priceRowKey(actual)]), current);
+    assert.equal(current[0].credits, 0);
+});
+
+test("actual billing rejects a selected reserve that rounds to zero before applying any prices", () => {
+    const actual: OfficialPriceRow = { ...row, model: "omni", usd: 0.0015, billingMode: "fal_actual", inputTokenUsdPerMillion: 2 };
+    const current = [{ model: "omni", credits: 12 }, { model: "free", credits: 0 }];
+    assert.throws(() => applyOfficialPrices(current, [actual], 0.01, [priceRowKey(actual)]), /omni.*720.*预扣秒价.*0/);
+    const base = { ...actual, resolution: "" };
+    assert.throws(() => applyOfficialPrices(current, [base], 0.01, [priceRowKey(base)]), /omni.*默认分辨率.*预扣秒价.*0/);
+    assert.deepEqual(current, [{ model: "omni", credits: 12 }, { model: "free", credits: 0 }]);
+    const free = { ...row, usd: 0 };
+    assert.equal(applyOfficialPrices([], [free], 0.01, [priceRowKey(free)])[0].credits, 0);
+});
