@@ -1,5 +1,5 @@
 import { openRouterAspectRatio, openRouterImageBody } from "./protocols/openrouter-media";
-import { imageModelCapabilityError } from "@/lib/image-model-capabilities";
+import { imageModelCapabilityError, isNanoBanana21Edit, normalizeNanoBanana21ImageConfig } from "@/lib/image-model-capabilities";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { fetchOpenRouterCatalog } from "@/lib/openrouter-catalog";
 import axios from "axios";
@@ -977,7 +977,12 @@ async function requestAndParseImages(config: AiConfig, endpoint: string, request
 }
 
 async function requestImages(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], signal?: AbortSignal): Promise<GeneratedImage[]> {
+    const protocol = channelProtocolForConfig(config);
+    config = normalizeNanoBanana21ImageConfig(config, protocol);
 	const translation = await findParameterTranslation(config);
+    if (translation && isNanoBanana21Edit(config.model, protocol)) {
+        throw new ImageRequestError("Nano Banana 2.1 Edit 已有官方参数适配，请移除自定义参数转译后重试");
+    }
 	if (translation) {
 		const input = await imageTranslationInput(config,prompt,references,createImageRequestParams(config));
 		const result = await executeParameterTranslation(config,translation,input,signal);
@@ -1073,7 +1078,12 @@ function assertImageModelContract(config: AiConfig, references: ReferenceImage[]
 }
 
 export async function createCanvasImageTask(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions = {}): Promise<CanvasImageTask> {
+    const protocol = channelProtocolForConfig(config);
+    config = normalizeNanoBanana21ImageConfig(config, protocol);
 	const translation = await findParameterTranslation(config);
+    if (translation && isNanoBanana21Edit(config.model, protocol)) {
+        throw new ImageRequestError("Nano Banana 2.1 Edit 已有官方参数适配，请移除自定义参数转译后重试");
+    }
     if (!translation) assertImageModelContract(config, references);
     if (!usesAccountProxy(config)) {
         const images = await requestImages({ ...config, count: "1" }, prompt, references, options.signal);

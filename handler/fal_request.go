@@ -235,7 +235,7 @@ func prepareFalRequest(input aiProtocolRequest) (aiProtocolRequest, bool, error)
 	input.failureLabel = "Fal"
 	var body []byte
 	var err error
-	if input.channel.StrictContracts {
+	if input.channel.StrictContracts || service.IsFalNanoBanana21Edit(input.channel, input.modelName) {
 		body, err = normalizeContractDirectBody(input)
 	} else {
 		body, err = normalizeFalDirectBody(input.body, input.contentType, input.modelName, input.endpoint)

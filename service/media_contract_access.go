@@ -16,7 +16,7 @@ import (
 // CheckMediaContractAccess checks reachability; it never changes storage or uploads files.
 func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, name string, body []byte) error {
 	family := IsFalChannel(channel) && GeminiFamilyContractMode(name) != ""
-	if (!channel.StrictContracts && !family) || !usesMediaContract(channel) {
+	if (!channel.StrictContracts && !family && !IsFalNanoBanana21Edit(channel, name)) || !usesMediaContract(channel) {
 		return nil
 	}
 	entry := loadMediaContract(channel, name)

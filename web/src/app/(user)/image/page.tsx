@@ -1,5 +1,8 @@
 "use client";
 
+import { isNanoBanana21Edit, nanoBanana21InputHint } from "@/lib/image-model-capabilities";
+import { channelProtocolForConfig } from "@/stores/use-config-store";
+
 import {
     AlertCircle,
     BookOpen,
@@ -1480,6 +1483,7 @@ function WorkbenchPanel({
     uploadingCount: number;
 }) {
     const [bottomSettingsCollapsed, setBottomSettingsCollapsed] = useState(true);
+    const nano = isNanoBanana21Edit(model, channelProtocolForConfig({ ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId }));
 
     if (layout === "bottom") {
         return (
@@ -1538,7 +1542,8 @@ function WorkbenchPanel({
                                     <Segmented
                                         size="small"
                                         className="canvas-config-mode !rounded-md !p-0.5 w-full"
-                                        value={config.apiMode}
+                                        value={nano ? "images" : config.apiMode}
+                                        disabled={nano}
                                         onChange={(value) => updateConfig("apiMode", value as "images" | "responses" | "chat")}
                                         options={[
                                             { value: "images", label: "images" },
@@ -1556,6 +1561,7 @@ function WorkbenchPanel({
                                 {pendingCount ? `${pendingCount} 生成中` : "开始创作"}
                             </Button>
                         </div>
+                        {nano ? <div className="mt-2 text-xs text-muted-foreground">{nanoBanana21InputHint}</div> : null}
                         {references.length || uploadingCount > 0 ? <ReferenceStrip className="mt-3" references={references} compact onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} /> : null}
                     </div>
                 </div>
@@ -1993,6 +1999,7 @@ function CategoryCard({
 
 function GenerationSettings({ config, model, updateConfig, openConfigDialog, hasImageReferences }: { hasImageReferences: boolean; config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const nano = isNanoBanana21Edit(model, channelProtocolForConfig({ ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId }));
 
     return (
         <div className="space-y-3">
@@ -2007,7 +2014,8 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, has
                         <Segmented
                             size="small"
                             className="canvas-config-mode !rounded-md !p-0.5"
-                            value={config.apiMode}
+                            value={nano ? "images" : config.apiMode}
+                            disabled={nano}
                             onChange={(value) => updateConfig("apiMode", value as "images" | "responses" | "chat")}
                             options={[
                                 { value: "images", label: "images" },
@@ -2018,7 +2026,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, has
                     </div>
                 </div>
             </section>
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-3" maxCount={10} />
+            <ImageSettingsPanel config={{ ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId }} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-3" maxCount={10} />
         </div>
     );
 }

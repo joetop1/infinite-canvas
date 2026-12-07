@@ -235,6 +235,9 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 	source := (&url.URL{Scheme: "https", Host: "fal.ai", Path: "/models/" + name}).String()
 	row := OfficialPriceRow{Model: name, Source: source, Details: page.Details, Unit: page.Unit}
 	manual := func(reason string) []OfficialPriceRow { row.Reason = reason; return []OfficialPriceRow{row} }
+	if name == nanoBanana21Edit {
+		return manual("Fal 按实际输入、输出及思考 Token 收费，暂无固定每张官方单价。请手动设置站内售价")
+	}
 	if api.Price == nil || api.Currency != "USD" || api.Price != nil && (!validOfficialPrice(*api.Price) || page.Price == nil || !validOfficialPrice(*page.Price)) {
 		return manual("缺少有效 USD 官方单价，保留原价")
 	}

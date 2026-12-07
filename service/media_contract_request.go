@@ -12,10 +12,19 @@ import (
 	"github.com/tigerowo/infinite-canvas/model"
 )
 
-// PrepareMediaContractInput is used only by channels explicitly opting into strict contracts.
+// PrepareMediaContractInput maps canvas inputs to the validated provider contract.
 func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string, body map[string]any, options map[string]any) (map[string]any, error) {
-	if !channel.StrictContracts {
+	nanoEdit := IsFalNanoBanana21Edit(channel, name)
+	if !channel.StrictContracts && !nanoEdit {
 		return nil, fmt.Errorf("此渠道尚未启用统一模型适配")
+	}
+	if nanoEdit {
+		if endpoint != "/images/edits" {
+			return nil, fmt.Errorf("Nano Banana 2.1 Edit 需要至少一张参考图片，请使用图片编辑")
+		}
+		if err := checkNanoBanana21ImageOnly(body); err != nil {
+			return nil, err
+		}
 	}
 	entry := loadMediaContract(channel, name)
 	if entry.Description.Status != "ready" {
@@ -142,6 +151,18 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 			}
 		}
 	}
+	if nanoEdit {
+		if contractText(body["resolution_name"]) == "" {
+			if resolution := nanoBanana21Resolution(contractText(body["quality"]), contractText(body["size"])); resolution != "" {
+				if err := assign("resolution", resolution); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if format := contractText(body["output_format"]); format != "" {
+			out["output_format"] = format
+		}
+	}
 	for key, value := range options {
 		schema := effectiveContractSchema(entry.Properties[key], 0)
 		if schema == nil {
@@ -177,6 +198,15 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 	if IsFalChannel(channel) {
 		if err := ValidateGeminiFamilyInput(name, out); err != nil {
 			return nil, err
+		}
+	}
+	if nanoEdit {
+		if err := checkNanoBanana21ImageOnly(out); err != nil {
+			return nil, err
+		}
+		count := len(contractReferences(out["image_urls"]))
+		if count == 0 || count > bindings["images"].MaxItems {
+			return nil, fmt.Errorf("Nano Banana 2.1 Edit 需要 1～%d 张参考图片", bindings["images"].MaxItems)
 		}
 	}
 	if err := entry.Schema.Validate(out); err != nil {

@@ -4,7 +4,8 @@ import { type ReactNode, useState } from "react";
 import { ConfigProvider, Switch } from "antd";
 
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { isNanoBanana21Edit, nanoBanana21InputHint } from "@/lib/image-model-capabilities";
+import { channelProtocolForConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
     { value: "auto", label: "自动" },
@@ -54,6 +55,7 @@ type ImageSettingsPanelProps = {
 export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChange, theme, showTitle = true, showSize = true, showCount = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
     const quality = config.quality || "auto";
+    const nano = isNanoBanana21Edit(config.model, channelProtocolForConfig(config));
     const outputFormat = useConfigStore((state) => (onOutputFormatChange ? config : state.config).imageOutputFormat || "");
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
@@ -82,6 +84,7 @@ export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChang
                 }}
             >
                 {showTitle ? <div className="text-lg font-semibold">图像设置</div> : null}
+                {nano ? <div className="text-xs leading-5" style={{ color: theme.node.muted }}>{nanoBanana21InputHint}</div> : null}
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>质量</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
@@ -135,8 +138,8 @@ export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChang
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>输出格式</SettingTitle>
                     <div className="grid grid-cols-3 gap-2.5">
-                        {["", "png", "jpeg", "webp", "gif", "svg"].map((format) => (
-                            <OptionPill key={format} selected={outputFormat === format} theme={theme} onClick={() => onOutputFormatChange ? onOutputFormatChange(format) : useConfigStore.getState().updateConfig("imageOutputFormat", format)}>
+                        {(nano ? ["", "png", "jpeg", "webp"] : ["", "png", "jpeg", "webp", "gif", "svg"]).map((format) => (
+                            <OptionPill key={format} selected={(nano && !["", "png", "jpeg", "webp"].includes(outputFormat) ? "" : outputFormat) === format} theme={theme} onClick={() => onOutputFormatChange ? onOutputFormatChange(format) : useConfigStore.getState().updateConfig("imageOutputFormat", format)}>
                                 {format ? imageFormatLabel(format) : "默认"}
                             </OptionPill>
                         ))}

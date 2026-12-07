@@ -49,3 +49,14 @@ export function imageModelCapabilityError(metadata: ProviderModelMetadata | unde
     if (ratio && imageRatioSupport(metadata, ratio) === false) return input.panorama ? "此模型不支持全景图所需的 2:1 比例，请更换模型" : `此模型不支持 ${ratio} 比例，请重新选择尺寸`;
     return "";
 }
+
+export function isNanoBanana21Edit(model: string, protocol: string) {
+    return protocol === "fal" && model.split("?", 1)[0] === "google/nano-banana-2.1/edit";
+}
+
+export const nanoBanana21InputHint = "当前仅开放图片编辑，最多14张参考图；视频和 PDF 暂未开放。";
+
+export function normalizeNanoBanana21ImageConfig<T extends { model: string; apiMode: string; imageOutputFormat?: string }>(config: T, protocol: string): T {
+    if (!isNanoBanana21Edit(config.model, protocol)) return config;
+    return { ...config, apiMode: "images", imageOutputFormat: ["", "png", "jpeg", "webp"].includes(config.imageOutputFormat || "") ? config.imageOutputFormat : "" };
+}

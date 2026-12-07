@@ -159,8 +159,13 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		failAIChannelSelect(w, err, "AI 接口请求失败")
 		return
 	}
+	nanoEdit := service.IsFalNanoBanana21Edit(channel, modelName)
+	if nanoEdit && (path != "/images/edits" || strings.TrimSpace(channel.ParameterTranslation) != "") {
+		Fail(w, "请通过已适配的 Fal 图片编辑接口使用 Nano Banana 2.1 Edit，并添加参考图片")
+		return
+	}
 	credits := 0.0
-	if userChannelID == "" {
+	if userChannelID == "" && !nanoEdit {
 		credits, err = service.ModelCost(modelName)
 		if err != nil {
 			log.Printf("AI proxy read model cost failed: model=%s err=%v", modelName, err)
@@ -195,6 +200,13 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	body, contentType, upstreamPath = prepared.body, prepared.contentType, prepared.path
+	if nanoEdit && userChannelID == "" {
+		credits, err = nanoBanana21EditCredits(modelName, body)
+		if err != nil {
+			Fail(w, err.Error())
+			return
+		}
+	}
 	if strings.HasPrefix(path, "/images/") { if err := service.CheckMediaContractAccess(ctx, channel, modelName, body); err != nil { Fail(w, err.Error()); return } }
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, service.BuildModelChannelURL(channel, upstreamPath), bytes.NewReader(body))
 	if err != nil {

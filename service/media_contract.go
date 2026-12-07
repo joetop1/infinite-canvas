@@ -110,7 +110,7 @@ func loadMediaContract(channel model.ModelChannel, name string) *mediaContractEn
 
 // PublishedMediaMetadata starts a bounded background refresh; settings reads stay fast.
 func PublishedMediaMetadata(channel model.ModelChannel, name string) json.RawMessage {
-	if !channel.StrictContracts {
+	if !channel.StrictContracts && !IsFalNanoBanana21Edit(channel, name) {
 		data := map[string]any{}
 		_ = json.Unmarshal(channel.ModelMetadata[name], &data)
 		if data != nil {
@@ -304,9 +304,21 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 	if !IsFalChannel(channel) {
 		mode = ""
 	}
+	if IsFalNanoBanana21Edit(channel, path) {
+		// The Canvas editor supports the image path of this multimodal endpoint.
+		delete(entry.Description.Bindings, "videos")
+		images := entry.Description.Bindings["images"]
+		if images.Name != "image_urls" || images.Type != "array" {
+			return fail("官方图片参数已变更，需重新核对")
+		}
+		if images.MaxItems == 0 || images.MaxItems > nanoBanana21EditMaxImages {
+			images.MaxItems = nanoBanana21EditMaxImages
+		}
+		entry.Description.Bindings["images"] = images
+	}
 	requiredNames := contractRequired(entry.Schema, 0)
 	for role, field := range entry.Description.Bindings {
-		field.Required = slices.Contains(requiredNames, field.Name)
+		field.Required = slices.Contains(requiredNames, field.Name) || role == "images" && IsFalNanoBanana21Edit(channel, path)
 		entry.Description.Bindings[role] = field
 	}
 	if _, ok := entry.Description.Bindings["prompt"]; !ok && mode != "upscale" {
