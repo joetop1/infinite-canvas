@@ -5,7 +5,7 @@ import { App, Button, Form, InputNumber, Modal, Select, Space, Table, Tag, Typog
 import { RefreshCw } from "lucide-react";
 import { fetchChannelPrices, type AdminModelChannel, type AdminModelCost, type AdminSettings, type OfficialPriceRow } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
-import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, currentModelRate, priceCredits, priceRowKey } from "../official-price-sync";
+import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, currentModelRate, priceCredits, priceResolutionLabel, priceRowKey } from "../official-price-sync";
 
 const billingUnits: Record<string, string> = { seconds: "秒", second: "秒", video_second: "秒", image: "张", images: "张", request: "次", requests: "次" };
 
@@ -149,7 +149,7 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                                 </a>
                             ),
                         },
-                        { title: "分辨率", dataIndex: "resolution", width: 100, render: (value) => value || "默认价" },
+                        { title: "分辨率", dataIndex: "resolution", width: 100, render: (value) => value ? priceResolutionLabel(value) : "默认价" },
                         {
                             title: "官方成本",
                             width: 160,

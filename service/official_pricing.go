@@ -113,22 +113,7 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 				rows[i] = manual
 				return
 			}
-			defaultResolution := ""
-			if entry := cachedMediaContract(channel, name); entry != nil {
-				defaultResolution = fmt.Sprint(entry.Description.Bindings["resolution"].Default)
-				if defaultResolution == "<nil>" {
-					defaultResolution = ""
-				}
-			}
-			capability := channel.ModelCapabilities[name]
-			if capability == "" {
-				if isVideoModelName(name) {
-					capability = "video"
-				} else if isImageModelName(name) {
-					capability = "image"
-				}
-			}
-			rows[i] = officialPriceProposal(name, capability, defaultResolution, prices[name], page)
+			rows[i] = officialPriceProposalForChannel(channel, name, prices[name], page)
 			for _, row := range rows[i] {
 				if row.BillingMode == "fal_actual" && row.CanApply {
 					rows[i] = officialPriceBillingAccess(rows[i], EnsureFalBillingAccess(callCtx, channel))
@@ -143,6 +128,58 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 		result = append(result, batch...)
 	}
 	return result, nil
+}
+
+// Reuse only the server-reviewed cache; pricing preview never fetches a schema.
+func officialPriceProposalForChannel(channel model.ModelChannel, name string, api falUnitPrice, page falPricePage) []OfficialPriceRow {
+	capability, defaultResolution := channel.ModelCapabilities[name], ""
+	var resolutions []any
+	if entry := cachedMediaContract(channel, name); entry != nil && entry.Description.Status == "ready" {
+		contract := entry.Description
+		if contract.Capability == "image" || contract.Capability == "video" {
+			capability = contract.Capability
+		}
+		defaultResolution = contractText(contract.Bindings["resolution"].Default)
+		if contract.Capability == "video" {
+			resolutions = contract.Bindings["resolution"].Values
+		}
+	}
+	if capability == "" {
+		if isVideoModelName(name) {
+			capability = "video"
+		} else if isImageModelName(name) {
+			capability = "image"
+		}
+	}
+	rows := officialPriceProposal(name, capability, defaultResolution, api, page)
+	normalize := func(value string) string { return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), "p") }
+	allowed := map[string]bool{}
+	for _, value := range resolutions {
+		switch value.(type) {
+		case string, json.Number, float64, int:
+		default:
+			continue
+		}
+		if resolution := normalize(contractText(value)); resolution != "" {
+			allowed[resolution] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return rows
+	}
+	filtered := make([]OfficialPriceRow, 0, len(rows))
+	for _, row := range rows {
+		if row.Resolution == "" {
+			if row.CanApply && defaultResolution != "" && !allowed[normalize(defaultResolution)] {
+				row.USD, row.CanApply = nil, false
+				row.Reason = "默认分辨率不在已审核输出选项中，默认价保留"
+			}
+		} else if !allowed[normalize(row.Resolution)] {
+			continue
+		}
+		filtered = append(filtered, row)
+	}
+	return filtered
 }
 
 func officialPriceBillingAccess(rows []OfficialPriceRow, err error) []OfficialPriceRow {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyOfficialPrices, currentModelPrice, priceCredits, priceRowKey } from "./official-price-sync";
+import { applyOfficialPrices, currentModelPrice, hasModelPriceResolution, priceCredits, priceResolutionLabel, priceRowKey, reviewedVideoPriceOptions } from "./official-price-sync";
+import type { MediaContract } from "@/lib/openrouter-catalog";
 import type { OfficialPriceRow } from "@/services/api/admin";
 const row: OfficialPriceRow = { model: "wan", resolution: "720", usd: 0.1, unit: "seconds", canApply: true, source: "https://fal.ai/models/wan" };
 
@@ -97,4 +98,46 @@ test("actual billing rejects a selected reserve that rounds to zero before apply
     assert.deepEqual(current, [{ model: "omni", credits: 12 }, { model: "free", credits: 0 }]);
     const free = { ...row, usd: 0 };
     assert.equal(applyOfficialPrices([], [free], 0.01, [priceRowKey(free)])[0].credits, 0);
+});
+
+function videoContract(values?: Array<string | number | boolean>, status: MediaContract["status"] = "ready"): MediaContract {
+    return { version: 1, status, capability: "video", bindings: { resolution: { name: "resolution", type: "string", values, default: "720p" } } };
+}
+
+test("admin price options use the reviewed tiers for any video endpoint", () => {
+    const known = "google/gemini-omni-flash/v1.2/upscale";
+    const newer = "example/endpoint-without-a-video-name";
+    const metadata = {
+        [known]: { generation_contract: videoContract(["720p", "1080p", "4K", true, " "]) },
+        [newer]: { generation_contract: videoContract([360, " 720P "]) },
+    };
+    const costs = [{ model: known, resolution: "480", credits: 10 }, { model: known, resolution: "1080p", credits: 14 }];
+    const options = reviewedVideoPriceOptions([{ models: [known, newer], modelMetadata: metadata }]);
+    assert.deepEqual(options.get(known), [
+        { value: "720", label: "720p" }, { value: "1080", label: "1080p" }, { value: "4k", label: "4K" },
+    ]);
+    assert.deepEqual(options.get(newer)?.map((option) => option.value), ["360", "720"]);
+    assert.equal(hasModelPriceResolution(costs, known, "1080"), true);
+    assert.equal(hasModelPriceResolution(costs, newer, "1080"), false);
+    assert.equal(priceResolutionLabel(costs[0].resolution), "480p");
+    assert.deepEqual(costs.map((cost) => cost.credits), [10, 14]);
+});
+
+test("price options prefer refreshed contracts, combine enabled channels, and do not infer an enum from a default", () => {
+    const model = "provider/model";
+    const otherModel = "provider/other";
+    const stale = { id: "fal", protocol: "fal", baseUrl: "https://fal.run", models: [model, otherModel], modelMetadata: {
+        [model]: { generation_contract: videoContract(["480p"]) },
+        [otherModel]: { generation_contract: videoContract() },
+    } };
+    const second = { models: [model], modelMetadata: { [model]: { generation_contract: videoContract(["720", "4k"]) } } };
+    const disabled = { ...second, enabled: false, modelMetadata: { [model]: { generation_contract: videoContract(["360p"]) } } };
+    const published = { ...stale, modelMetadata: { [model]: { generation_contract: videoContract(["720p", "1080p"]) } } };
+    const pending = { ...stale, id: "pending", modelMetadata: { [model]: { generation_contract: videoContract(["2k"], "syncing") } } };
+    const options = reviewedVideoPriceOptions([pending, stale, second, disabled], [published]);
+    assert.deepEqual(options.get(model)?.map((option) => option.value), ["720", "1080", "4k"]);
+    assert.deepEqual(options.get(otherModel), []);
+    assert.equal(reviewedVideoPriceOptions([pending]).has(model), false);
+    const invalidated = { ...published, modelMetadata: { [model]: { generation_contract: videoContract([], "unadapted") } } };
+    assert.equal(reviewedVideoPriceOptions([stale], [invalidated]).has(model), false);
 });

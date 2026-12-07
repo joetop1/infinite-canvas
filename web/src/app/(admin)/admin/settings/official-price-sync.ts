@@ -1,7 +1,56 @@
+import type { ModelMetadata } from "@/lib/openrouter-catalog";
 import type { AdminModelCost, OfficialPriceRow } from "@/services/api/admin";
 
-const resolutionKey = (value = "") => value.trim().toLowerCase().replace(/p$/, "");
-export const priceRowKey = (row: { model: string; resolution?: string }) => `${row.model}:${resolutionKey(row.resolution)}`;
+export const priceResolutionKey = (value = "") => value.trim().toLowerCase().replace(/p$/, "");
+export const priceRowKey = (row: { model: string; resolution?: string }) => `${row.model}:${priceResolutionKey(row.resolution)}`;
+
+type PriceResolutionOption = { value: string; label: string };
+type PriceContractChannel = {
+    id?: string;
+    protocol?: string;
+    baseUrl?: string;
+    enabled?: boolean;
+    models?: string[];
+    modelMetadata?: ModelMetadata;
+};
+
+export function priceResolutionLabel(resolution: string) {
+    const key = priceResolutionKey(resolution);
+    if (/^\d+$/.test(key)) return `${key}p`;
+    if (/^\d+k$/.test(key)) return key.toUpperCase();
+    return resolution;
+}
+
+export function reviewedVideoPriceOptions(channels: PriceContractChannel[], publishedChannels: PriceContractChannel[] = []) {
+    const result = new Map<string, PriceResolutionOption[]>();
+    for (const channel of channels) {
+        if (channel.enabled === false) continue;
+        const published = channel.id && publishedChannels.find((item) =>
+            item.id === channel.id && item.protocol === channel.protocol && item.baseUrl === channel.baseUrl,
+        );
+        for (const model of channel.models ?? []) {
+            const live = published ? published.modelMetadata?.[model]?.generation_contract : undefined;
+            const saved = channel.modelMetadata?.[model]?.generation_contract;
+            const contract = live && live.status !== "syncing" ? live : saved;
+            if (contract?.status !== "ready" || contract.capability !== "video") continue;
+            const options = result.get(model) ?? [];
+            for (const resolution of contract.bindings?.resolution?.values ?? []) {
+                if (typeof resolution !== "string" && typeof resolution !== "number") continue;
+                const value = priceResolutionKey(String(resolution));
+                if (value && !options.some((option) => option.value === value)) {
+                    options.push({ value, label: priceResolutionLabel(String(resolution).trim()) });
+                }
+            }
+            result.set(model, options);
+        }
+    }
+    return result;
+}
+
+export function hasModelPriceResolution(costs: AdminModelCost[], model: string, resolution: string) {
+    const key = priceResolutionKey(resolution);
+    return costs.some((cost) => cost.model === model && priceResolutionKey(cost.resolution) === key);
+}
 export function priceCredits(usd: number, multiplier: number) {
     const value = usd * 100 * multiplier;
     return Math.round((value + Number.EPSILON * Math.max(1, Math.abs(value))) * 100) / 100;

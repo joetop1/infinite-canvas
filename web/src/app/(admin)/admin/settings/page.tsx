@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
 import { OfficialPriceSync } from "./components/official-price-sync";
+import { hasModelPriceResolution, priceResolutionKey, priceResolutionLabel, reviewedVideoPriceOptions } from "./official-price-sync";
 import { resolveAnnouncements } from "@/lib/announcements";
 import { AnnouncementSettingsFields } from "./components/announcement-settings-fields";
 import { resolveHomepage } from "@/lib/homepage";
@@ -99,7 +100,16 @@ export default function AdminSettingsPage() {
     const [modelCosts, setModelCosts] = useState<AdminModelCost[]>([]);
     const [knownModels, setKnownModels] = useState<string[]>([]);
     const publicModels = Form.useWatch(["public", "modelChannel", "availableModels"], form) || [];
-    const publicVideoModels = useMemo(() => new Set(filterChannelModelsByCapability(channels, "video", publicModels)), [channels, publicModels]);
+    const publishedChannels = useConfigStore((state) => state.publicSettings?.modelChannel.channels);
+    const reviewedPriceOptions = useMemo(() => reviewedVideoPriceOptions(channels, publishedChannels), [channels, publishedChannels]);
+    const publicVideoModels = useMemo(() => new Set([
+        ...filterChannelModelsByCapability(channels, "video", publicModels),
+        ...publicModels.filter((model) => reviewedPriceOptions.has(model)),
+    ]), [channels, publicModels, reviewedPriceOptions]);
+    const priceOptionsForModel = (model: string) => {
+        const reviewed = reviewedPriceOptions.get(model);
+        return reviewed?.length ? reviewed : fallbackPriceResolutionOptions(model);
+    };
     const orderedPublicModels = useMemo(() => uniqueModels([
         ...publicVideoModels,
         ...(["audio", "image", "text"] as const).flatMap((capability) => filterChannelModelsByCapability(channels, capability, publicModels)),
@@ -121,6 +131,7 @@ export default function AdminSettingsPage() {
 
     const loadSettings = async () => {
         if (!token) return;
+        void useConfigStore.getState().loadPublicSettings().catch(() => undefined);
         setIsLoading(true);
         try {
             const data = normalizeSettings(await fetchAdminSettings(token));
@@ -583,9 +594,9 @@ export default function AdminSettingsPage() {
                                                             <Select
                                                                 className="!w-32"
                                                                 placeholder="选择分辨率"
-                                                                value={item.resolution || undefined}
-                                                                options={modelPriceResolutionOptions(item.model).map((option) => ({ ...option, disabled: option.value !== item.resolution && modelCosts.some((cost) => cost.model === item.model && cost.resolution === option.value) }))}
-                                                                labelRender={({ label, value }) => label ?? videoResolutionOptions.find((option) => option.value === value)?.label ?? value}
+                                                                value={priceResolutionKey(item.resolution) || undefined}
+                                                                options={priceOptionsForModel(item.model).map((option) => ({ ...option, disabled: option.value !== priceResolutionKey(item.resolution) && hasModelPriceResolution(modelCosts, item.model, option.value) }))}
+                                                                labelRender={({ label, value }) => label ?? priceResolutionLabel(String(value))}
                                                                 onChange={(resolution) => setModelCost(form, setModelCosts, item.model, item.credits, resolution, item.resolution)}
                                                             />
                                                             <Button danger type="text" icon={<DeleteOutlined />} onClick={() => removeModelCost(form, setModelCosts, item.model, item.resolution)} />
@@ -593,7 +604,7 @@ export default function AdminSettingsPage() {
                                                     ) : item.kind === "add" ? (
                                                         <div className="flex items-center gap-2">
                                                             <span>└─</span>
-                                                            <Button type="link" className="!px-0" icon={<PlusOutlined />} disabled={modelPriceResolutionOptions(item.model).every((option) => modelCosts.some((cost) => cost.model === item.model && cost.resolution === option.value))} onClick={() => addModelResolutionCost(form, setModelCosts, item.model)}>
+                                                            <Button type="link" className="!px-0" icon={<PlusOutlined />} disabled={priceOptionsForModel(item.model).every((option) => hasModelPriceResolution(modelCosts, item.model, option.value))} onClick={() => addModelResolutionCost(form, setModelCosts, item.model, priceOptionsForModel(item.model))}>
                                                                 添加分辨率
                                                             </Button>
                                                         </div>
@@ -1371,7 +1382,7 @@ function setModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => voi
     setModelCosts(next);
 }
 
-function modelPriceResolutionOptions(model: string) {
+function fallbackPriceResolutionOptions(model: string) {
     if (geminiVideoOperation(model) !== "upscale") return videoResolutionOptions;
     return geminiVideoResolutions("upscale").map((resolution) => ({
         value: resolution.replace(/p$/, ""),
@@ -1379,9 +1390,9 @@ function modelPriceResolutionOptions(model: string) {
     }));
 }
 
-function addModelResolutionCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string) {
+function addModelResolutionCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, options: { value: string }[]) {
     const current = (form.getFieldValue(["public", "modelChannel", "modelCosts"]) || []) as AdminModelCost[];
-    const resolution = modelPriceResolutionOptions(model).find((option) => !current.some((item) => item.model === model && item.resolution === option.value))?.value;
+    const resolution = options.find((option) => !hasModelPriceResolution(current, model, option.value))?.value;
     if (resolution) setModelCost(form, setModelCosts, model, 0, resolution);
 }
 
