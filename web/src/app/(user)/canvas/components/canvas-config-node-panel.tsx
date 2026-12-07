@@ -1,5 +1,7 @@
 "use client";
 
+import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+
 import type { CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Video } from "lucide-react";
 import { Button, Segmented } from "antd";
@@ -109,7 +111,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             </div>
 
             <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${mode === "image" || mode === "video" ? "grid-cols-[minmax(0,1fr)_148px_92px]" : mode === "audio" ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
-                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} channelId={modelChannelId(config, mode)} workflowRef={node.metadata?.workflowRef} onWorkflowChange={mode === "text" ? undefined : (workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability={mode} hasImageReferences={(mode === "video" || mode === "image") && inputSummary.imageCount > 0} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} channelId={modelChannelId(config, mode)} workflowRef={node.metadata?.workflowRef} onWorkflowChange={mode === "text" ? undefined : (workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability={mode} hasImageReferences={(mode === "video" || mode === "image") && inputSummary.imageCount > 0} hasVideoReferences={mode === "video" && inputSummary.videoCount > 0} hasAudioReferences={mode === "video" && inputSummary.audioCount > 0} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (
@@ -137,7 +139,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                     <span>开始生成</span>
                 </span>
             </Button>
-            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">视频部分预扣估算，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算；输入 Token 用量另以账单为准。</div> : null}
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补；输入 Token 用量另以账单为准。</div> : null}
             {falTextVideoBlocked ? <div className="mt-1 text-xs text-red-500">当前文生视频模型不支持参考图，已阻止生成；请改选图生视频或参考图生视频模型。</div> : null}
         </div>
     );

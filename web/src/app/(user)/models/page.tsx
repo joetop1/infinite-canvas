@@ -1,5 +1,7 @@
 "use client";
 
+import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Empty, Input, Select, Spin, Tag } from "antd";
 import { AudioLines, Cpu, ImageIcon, MessageSquare, RefreshCw, Search, Video } from "lucide-react";
@@ -176,7 +178,7 @@ export default function ModelsPage() {
                                         {model.status !== "ready" ? <p className="mt-4 text-sm leading-6 text-muted-foreground">{model.reason || "适配完成后即可使用。"}</p> : null}
                                         <div className="mt-auto pt-5">
                                             <div className="space-y-2 border-t border-border pt-4 text-sm">
-                                                {model.billingMode === "fal_actual" ? <div className="space-y-1 pb-2 text-xs text-muted-foreground"><div>最终按官方完整账单 × {model.billingMultiplier} 倍结算，多退少补。</div>{model.inputTokenCreditsPerMillion !== undefined ? <div>输入 Token 参考：{numberFormat.format(model.inputTokenCreditsPerMillion)} 点 / 百万；实际用量以官方账单为准。</div> : null}</div> : null}
+                                                {model.billingMode === "fal_actual" ? <div className="space-y-1 pb-2 text-xs text-muted-foreground"><div>{geminiVideoUsesSourceDuration(model.id) ? "按15秒保守预扣视频费用，待" : "最终按"}官方完整账单 × {model.billingMultiplier} 倍结算，多退少补。</div>{model.inputTokenCreditsPerMillion !== undefined ? <div>输入 Token 参考：{numberFormat.format(model.inputTokenCreditsPerMillion)} 点 / 百万；实际用量以官方账单为准。</div> : null}</div> : null}
                                                 <div className="mb-3 text-xs text-muted-foreground">{model.billingMode === "fal_actual" ? "视频预扣估算" : "算力点单价"} · {categoryUnits[model.category]}</div>
                                                 {model.prices.map((price) => (
                                                     <div key={price.label} className="flex items-start justify-between gap-4">

@@ -249,6 +249,9 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 	if name == "google/gemini-omni-flash/v1.2/image-to-video" {
 		return geminiActualPriceProposal(row, capability, defaultResolution, api, page)
 	}
+	if GeminiFamilyContractMode(name) != "" {
+		return geminiFamilyActualPriceProposal(row, capability, defaultResolution, api, page)
+	}
 	grokLite := name == "xai/grok-imagine-video/v1.5/lite/image-to-video" || name == "xai/grok-imagine-video/v1.5/lite/text-to-video"
 	grokUnit := grokLite && unit == "units" && apiUnit == "units" && *api.Price > 0
 	video := capability == "video" && (unit == "second" || unit == "seconds" || unit == "video_second" || grokUnit)
@@ -388,6 +391,102 @@ func geminiActualPriceProposal(row OfficialPriceRow, capability, defaultResoluti
 	}
 	rows := []OfficialPriceRow{row}
 	for _, resolution := range []string{"360", "720", "1080", "4k"} {
+		price := tiers[resolution]
+		tier := row
+		tier.Resolution, tier.USD, tier.CanApply, tier.Reason = resolution, &price, true, ""
+		rows = append(rows, tier)
+	}
+	return rows
+}
+
+// Each exact endpoint has a complete reviewed grammar. Added billing clauses
+// require review rather than silently becoming a partial video-only price.
+var geminiFamilyVideoTierGrammar = `For 360p, your request will cost \$([0-9]+(?:\.[0-9]+)?) per second; for 720p, \$([0-9]+(?:\.[0-9]+)?) per second; for 1080p, \$([0-9]+(?:\.[0-9]+)?) per second; and for 4K, \$([0-9]+(?:\.[0-9]+)?) per second\.`
+var geminiFamilyInputTokenGrammar = `You will also be charged for input tokens at a rate of \$([0-9]+(?:\.[0-9]+)?) per million tokens \(tokens of text / image / video\)\.`
+var geminiFamilyActualPricePatterns = map[string]*regexp.Regexp{
+	"edit":               regexp.MustCompile(`(?i)^Billing is calculated per second of the edited output video, by resolution\. ` + geminiFamilyVideoTierGrammar + ` Editing a ([0-9]+(?:\.[0-9]+)?)-second clip at 720p costs about \$([0-9]+(?:\.[0-9]+)?), or about \$([0-9]+(?:\.[0-9]+)?) at 1080p\. ` + geminiFamilyInputTokenGrammar + `$`),
+	"extend":             regexp.MustCompile(`(?i)^Billing is calculated per second of newly generated video, by resolution; the input video is not billed\. ` + geminiFamilyVideoTierGrammar + ` Extending a video by ([0-9]+(?:\.[0-9]+)?) seconds at 720p costs about \$([0-9]+(?:\.[0-9]+)?), or about \$([0-9]+(?:\.[0-9]+)?) at 1080p\. ` + geminiFamilyInputTokenGrammar + `$`),
+	"reference-to-video": regexp.MustCompile(`(?i)^Billing is calculated per second of output video, by resolution\. ` + geminiFamilyVideoTierGrammar + ` Native output audio is included\. Input text, reference images, and reference videos contribute billable input tokens; text and thought output tokens are also charged in addition to video generation\. A ([0-9]+(?:\.[0-9]+)?)-second 720p clip costs about \$([0-9]+(?:\.[0-9]+)?) for video generation, and the same clip at 1080p costs about \$([0-9]+(?:\.[0-9]+)?), plus token charges\.$`),
+	"upscale":            regexp.MustCompile(`(?i)^Billing is calculated per second of upscaled output video, based on the source and target resolution\. Upscaling 360p to 720p or 720p to 1080p costs about \$([0-9]+(?:\.[0-9]+)?) per second; 360p to 1080p costs \$([0-9]+(?:\.[0-9]+)?) per second; and 720p or 1080p to 4K costs \$([0-9]+(?:\.[0-9]+)?) per second\. The target resolution must be higher than the source\. Upscaling a ([0-9]+(?:\.[0-9]+)?)-second 720p clip to 1080p costs about \$([0-9]+(?:\.[0-9]+)?), or about \$([0-9]+(?:\.[0-9]+)?) to 4K\.$`),
+}
+
+// These rows reserve only the reviewed video component. Every additional
+// component is settled from the complete verified Fal bill, using the saved markup.
+func geminiFamilyActualPriceProposal(row OfficialPriceRow, capability, defaultResolution string, api falUnitPrice, page falPricePage) []OfficialPriceRow {
+	manual := func(reason string) []OfficialPriceRow { row.Reason = reason; return []OfficialPriceRow{row} }
+	mode := GeminiFamilyContractMode(row.Model)
+	pattern := geminiFamilyActualPricePatterns[mode]
+	if pattern == nil || row.Model != "google/gemini-omni-flash/v1.2/"+mode {
+		return manual("此模型端点的实际账单计费尚未审核，保留原价")
+	}
+	unit, apiUnit := strings.ToLower(strings.TrimSpace(page.Unit)), strings.ToLower(strings.TrimSpace(api.Unit))
+	if unit != "second" && unit != "seconds" && unit != "video_second" || apiUnit != "second" && apiUnit != "seconds" && apiUnit != "video_second" && apiUnit != "video" {
+		return manual("官方视频计费单位无法核对，保留原价")
+	}
+	text := strings.Join(strings.Fields(strings.ReplaceAll(page.Details, "*", "")), " ")
+	match := pattern.FindStringSubmatch(text)
+	if capability != "video" || match == nil {
+		return manual("无法完整核对该端点的视频及附加费用说明，保留原价")
+	}
+	values := make([]float64, len(match)-1)
+	for i, value := range match[1:] {
+		price, err := strconv.ParseFloat(value, 64)
+		if err != nil || !validOfficialPrice(price) || price <= 0 {
+			return manual("官方计费数值无法识别，保留原价")
+		}
+		values[i] = price
+	}
+	tiers := map[string]float64{}
+	resolutions := []string{"360", "720", "1080", "4k"}
+	notice := ""
+	if mode == "upscale" {
+		seconds := values[3]
+		if seconds > 15 || math.Abs(values[0]*seconds-values[4]) > .005000001 || math.Abs(values[2]*seconds-values[5]) > .005000001 {
+			return manual("官方放大组合秒价与示例费用不一致，保留原价")
+		}
+		// The two quoted 1080p source alternatives have different rates. Reserve the
+		// maximum; the generic API base price does not define any source-target pair.
+		tiers = map[string]float64{"720": values[0], "1080": math.Max(values[0], values[1]), "4k": values[2]}
+		resolutions = []string{"720", "1080", "4k"}
+		notice = "视频分量按目标档全部已核实源档中的最大组合秒价×15秒保守预扣视频费用；仅核实360p→720p、360p→1080p、720p→1080p、720p→4k、1080p→4k，未核实360p→4k或未知源档。完成后按官方完整账单×售价倍率结算，多退少补。"
+	} else {
+		seconds := values[4]
+		maximum := 15.0
+		if mode == "extend" {
+			maximum = 10
+		}
+		if seconds > maximum || ((mode == "extend" || mode == "reference-to-video") && (seconds < 3 || math.Trunc(seconds) != seconds)) || math.Abs(values[1]*seconds-values[5]) > .005000001 || math.Abs(values[2]*seconds-values[6]) > .005000001 {
+			return manual("官方分档与示例费用不一致，保留原价")
+		}
+		tiers = map[string]float64{"360": values[0], "720": values[1], "1080": values[2], "4k": values[3]}
+		lowest := math.Inf(1)
+		for _, price := range tiers {
+			lowest = math.Min(lowest, price)
+		}
+		if api.Price == nil || math.Abs(lowest-*api.Price) > .0000001 {
+			return manual("分档价格与官方基础价无法对应，保留原价")
+		}
+		switch mode {
+		case "edit":
+			row.InputTokenUSDPerMillion = &values[7]
+			notice = "按目标分辨率秒价×15秒保守预扣视频费用；输入文字、图片和视频Token另计，完成后按官方完整账单×售价倍率结算，多退少补。"
+		case "extend":
+			row.InputTokenUSDPerMillion = &values[7]
+			notice = "仅按新增续写秒数预扣视频费用，原片秒数不重复计入生成视频；输入Token仍另计，完成后按官方完整账单×售价倍率结算，多退少补。"
+		case "reference-to-video":
+			notice = "仅预扣生成视频费用；输入文字、参考图和参考视频Token，以及文本和思考输出Token均另计，此页未确认各Token单价。原生输出音频已包含，完成后按官方完整账单×售价倍率结算，多退少补。"
+		}
+	}
+	row.BillingMode, row.Unit = "fal_actual", "seconds"
+	row.Details = notice + "\n\n" + page.Details
+	resolution := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(defaultResolution)), "p")
+	if value, ok := tiers[resolution]; ok {
+		row.USD, row.CanApply = &value, true
+	} else {
+		row.Reason = "未确认默认分辨率，默认预扣价保留；可同步下列分辨率"
+	}
+	rows := []OfficialPriceRow{row}
+	for _, resolution := range resolutions {
 		price := tiers[resolution]
 		tier := row
 		tier.Resolution, tier.USD, tier.CanApply, tier.Reason = resolution, &price, true, ""

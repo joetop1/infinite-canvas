@@ -93,6 +93,10 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credits := 0.0
+	if service.IsFalChannel(channel) && service.GeminiFamilyContractMode(modelName) != "" && strings.TrimSpace(channel.ParameterTranslation) != "" {
+		Fail(w, "此 Gemini 端点不支持自定义参数转译，请使用已适配的 Fal 素材输入")
+		return
+	}
 	var billingQuote service.VideoBillingQuote
 	billingResolution, billingSeconds := readAIRequestResolution(body, contentType), readAIRequestCount(body, contentType, true)
 	if userChannelID == "" && strings.TrimSpace(channel.ParameterTranslation) != "" {
@@ -180,6 +184,9 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		if err := service.CheckMediaContractAccess(ctx, channel, modelName, body); err != nil {
 			saveAIProxyLog(logContext, 0, "", err.Error())
 			return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil
+		}
+		if ctx.Err() != nil {
+			return service.VideoSubmission{Rejected: true, Error: "提交已停止或素材核验超时，尚未调用模型"}, nil
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
 		if err != nil {

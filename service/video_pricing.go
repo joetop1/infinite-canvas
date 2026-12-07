@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/tigerowo/infinite-canvas/model"
@@ -12,6 +13,10 @@ import (
 )
 
 const geminiActualVideoModel = "google/gemini-omni-flash/v1.2/image-to-video"
+
+func supportsActualVideoBilling(name string) bool {
+	return name == geminiActualVideoModel || GeminiFamilyContractMode(name) != "" && !strings.ContainsAny(name, "?#")
+}
 
 type VideoBillingQuote struct {
 	Credits                                float64
@@ -25,7 +30,7 @@ func actualVideoBillingMultiplier(costs []model.ModelCost, name string) (float64
 		if price.Model != name || price.BillingMode == "" {
 			continue
 		}
-		if price.BillingMode != "fal_actual" || name != geminiActualVideoModel || !validPricingMultiplier(price.BillingMultiplier) {
+		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(name) || !validPricingMultiplier(price.BillingMultiplier) {
 			return 0, fmt.Errorf("此模型的官方账单计费配置无效，请重新同步价格")
 		}
 		if multiplier != 0 && multiplier != price.BillingMultiplier {
@@ -42,7 +47,7 @@ func validateActualVideoModelCosts(costs []model.ModelCost) error {
 		if price.BillingMode == "" {
 			continue
 		}
-		if price.BillingMode != "fal_actual" || price.Model != geminiActualVideoModel || !validPricingMultiplier(price.BillingMultiplier) {
+		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(price.Model) || !validPricingMultiplier(price.BillingMultiplier) {
 			return safeMessageError{message: "官方账单计费的模型或倍率无效，请重新同步价格"}
 		}
 		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits <= 0 {
@@ -83,6 +88,9 @@ func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name
 		return VideoBillingQuote{}, err
 	}
 	if multiplier == 0 {
+		if GeminiFamilyContractMode(name) != "" {
+			return VideoBillingQuote{}, fmt.Errorf("请先同步并保存该模型的官方账单计费价格")
+		}
 		credits, err := videoModelCost(costs, channel, name, resolution, seconds, prepared)
 		return VideoBillingQuote{Credits: credits}, err
 	}
@@ -92,26 +100,38 @@ func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name
 	if !officialFalBillingChannel(channel) {
 		return VideoBillingQuote{}, fmt.Errorf("官方账单计费仅支持 Fal 官方渠道")
 	}
-	var payload struct {
-		Duration    float64 `json:"duration"`
-		Resolution  string  `json:"resolution"`
-		ImageURL    string  `json:"image_url"`
-		EndImageURL string  `json:"end_image_url"`
+	var input map[string]any
+	if json.Unmarshal(prepared, &input) != nil {
+		return VideoBillingQuote{}, fmt.Errorf("无法核对实际提交的视频参数，尚未调用模型")
 	}
-	if json.Unmarshal(prepared, &payload) != nil || payload.Duration < 3 || payload.Duration > 15 || math.Trunc(payload.Duration) != payload.Duration || strings.TrimSpace(payload.ImageURL) == "" {
-		return VideoBillingQuote{}, fmt.Errorf("无法核对实际提交的视频时长或首帧，尚未调用模型")
+	duration, resolution := 0.0, contractText(input["resolution"])
+	if GeminiFamilyContractMode(name) != "" {
+		if err := ValidateGeminiFamilyInput(name, input); err != nil {
+			return VideoBillingQuote{}, err
+		}
+		mode := GeminiFamilyContractMode(name)
+		if mode == "edit" || mode == "upscale" {
+			duration = 15
+		} else {
+			duration, _ = strconv.ParseFloat(contractText(input["duration"]), 64)
+		}
+	} else {
+		duration, _ = strconv.ParseFloat(contractText(input["duration"]), 64)
+		if duration < 3 || duration > 15 || math.Trunc(duration) != duration || contractText(input["image_url"]) == "" {
+			return VideoBillingQuote{}, fmt.Errorf("无法核对实际提交的视频时长或首帧，尚未调用模型")
+		}
+		if contractText(input["end_image_url"]) != "" && duration > 10 {
+			return VideoBillingQuote{}, fmt.Errorf("使用结束帧时最长为 10 秒，请调整时长")
+		}
+		if resolution != "360p" && resolution != "720p" && resolution != "1080p" && resolution != "4k" {
+			return VideoBillingQuote{}, fmt.Errorf("无法核对实际提交的视频分辨率，尚未调用模型")
+		}
 	}
-	if payload.EndImageURL != "" && payload.Duration > 10 {
-		return VideoBillingQuote{}, fmt.Errorf("使用结束帧时最长为 10 秒，请调整时长")
-	}
-	if payload.Resolution != "360p" && payload.Resolution != "720p" && payload.Resolution != "1080p" && payload.Resolution != "4k" {
-		return VideoBillingQuote{}, fmt.Errorf("无法核对实际提交的视频分辨率，尚未调用模型")
-	}
-	price := modelCostForResolution(costs, name, payload.Resolution)
+	price := modelCostForResolution(costs, name, resolution)
 	if price.Model == "" || price.Credits <= 0 {
 		return VideoBillingQuote{}, fmt.Errorf("请先同步并设置该模型的预扣秒价")
 	}
-	return VideoBillingQuote{Credits: normalizeCredits(price.Credits * payload.Duration), BillingMode: "fal_actual", BillingMultiplier: multiplier, BillingChannelFingerprint: FalBillingChannelFingerprint(channel, name)}, nil
+	return VideoBillingQuote{Credits: normalizeCredits(price.Credits * duration), BillingMode: "fal_actual", BillingMultiplier: multiplier, BillingChannelFingerprint: FalBillingChannelFingerprint(channel, name)}, nil
 }
 
 func modelCostForResolution(costs []model.ModelCost, name, resolution string) model.ModelCost {
@@ -144,6 +164,9 @@ func VideoModelCost(channel model.ModelChannel, name, resolution string, seconds
 }
 
 func videoModelCost(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (float64, error) {
+	if GeminiFamilyContractMode(name) != "" {
+		return 0, fmt.Errorf("此 Gemini 端点需要已适配的 Fal 官方账单计费渠道")
+	}
 	if multiplier, err := actualVideoBillingMultiplier(costs, name); err != nil {
 		return 0, err
 	} else if multiplier > 0 {

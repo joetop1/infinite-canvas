@@ -1,5 +1,7 @@
 "use client";
 
+import { geminiVideoHint, geminiVideoOperation, geminiVideoRatio, geminiVideoResolutions, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import axios from "axios";
 
@@ -170,13 +172,14 @@ export default function VideoPage() {
     const workflowSubmissionRef = useRef(0);
 
     const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const gemini = videoConfig.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...videoConfig, model, videoModel: model }));
     const magi2 = !videoConfig.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(videoConfig, model) === "apimart";
-    const referenceLimits = magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
+    const referenceLimits = gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
         : !videoConfig.videoWorkflowRef && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
     const autodl = !videoConfig.videoWorkflowRef && isAutoDLConfig(videoConfig, model);
     const { data: autodlWorkflow, error: autodlError } = useAutoDLWorkflow(videoConfig, model);
     const autodlCapabilities = getAutoDLCapabilities(autodlWorkflow);
-    const canGenerate = Boolean(prompt.trim() || videoConfig.videoWorkflowRef) || (autodl && autodlCapabilities?.promptRequired === false);
+    const canGenerate = gemini === "upscale" ? videoReferences.length === 1 : Boolean(prompt.trim() || videoConfig.videoWorkflowRef) || (autodl && autodlCapabilities?.promptRequired === false);
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const klingWorkbench = videoConfig.videoWorkflowRef ? null : resolveKlingWorkbenchConfig(videoConfig, model);
     const klingWorkbenchVariant = klingWorkbench?.variant || "";
@@ -389,11 +392,11 @@ export default function VideoPage() {
 
     const addReferences = async (files?: FileList | null) => {
         const selectedFiles = Array.from(files || []);
-        const unsupported = isKlingWorkbench ? selectedFiles.filter((file) => (!file.type.startsWith("image/") || referenceImageLimit === 0) && (!file.type.startsWith("video/") || !klingAcceptsVideoReferences)) : selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/") && !isSupportedAudioFile(file));
+        const unsupported = gemini ? selectedFiles.filter((file) => !file.type.startsWith("video/") && !(gemini === "reference-to-video" && file.type.startsWith("image/"))) : isKlingWorkbench ? selectedFiles.filter((file) => (!file.type.startsWith("image/") || referenceImageLimit === 0) && (!file.type.startsWith("video/") || !klingAcceptsVideoReferences)) : selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/") && !isSupportedAudioFile(file));
         if (unsupported.length) message.warning(isKlingWorkbench ? `当前 Kling 模型仅支持${klingAcceptsVideoReferences ? "参考图和参考视频" : "参考图"}` : "已忽略不支持的参考素材，请使用图片、mp4/mov 视频或 mp3/wav 音频");
         const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/") && file.size <= SEEDANCE_REFERENCE_LIMITS.imageMaxBytes).slice(0, Math.max(0, referenceImageLimit - references.length));
         const videoFiles = isKlingWorkbench && !klingAcceptsVideoReferences ? [] : selectedFiles.filter((file) => file.type.startsWith("video/") && file.size <= referenceLimits.videoMaxBytes).slice(0, Math.max(0, videoReferenceLimit - videoReferences.length));
-        const audioFiles = isKlingWorkbench ? [] : selectedFiles.filter((file) => isSupportedAudioFile(file) && file.size <= SEEDANCE_REFERENCE_LIMITS.audioMaxBytes).slice(0, referenceLimits.audios - audioReferences.length);
+        const audioFiles = isKlingWorkbench || gemini ? [] : selectedFiles.filter((file) => isSupportedAudioFile(file) && file.size <= SEEDANCE_REFERENCE_LIMITS.audioMaxBytes).slice(0, referenceLimits.audios - audioReferences.length);
         if (selectedFiles.some((file) => file.type.startsWith("image/") && file.size > SEEDANCE_REFERENCE_LIMITS.imageMaxBytes)) message.warning("已忽略超过 30MB 的参考图");
         if (selectedFiles.some((file) => file.type.startsWith("video/") && file.size > referenceLimits.videoMaxBytes)) message.warning(`已忽略超过 ${referenceLimits.videoMaxBytes / 1024 / 1024}MB 的参考视频`);
         if (selectedFiles.some((file) => isSupportedAudioFile(file) && file.size > SEEDANCE_REFERENCE_LIMITS.audioMaxBytes)) message.warning("已忽略超过 15MB 的参考音频");
@@ -478,7 +481,7 @@ export default function VideoPage() {
 
     const addReferencesFromClipboard = async () => {
         if (!referenceImageLimit) {
-            message.warning("当前 Kling 模型不支持参考图");
+            message.warning("当前模型不支持参考图");
             return;
         }
         try {
@@ -642,13 +645,14 @@ export default function VideoPage() {
             message.error(error instanceof Error ? error.message : "参考素材配置无效");
             return null;
         }
+        const gemini = geminiVideoOperation(modelValue, videoChannelProtocol(configValue, modelValue));
         const klingV26 = isAPIMartKlingV26Config(configValue, modelValue);
         const klingV3 = isKlingV3Config(configValue, modelValue);
         const kling = klingV26 || klingV3;
         const omni = kieKlingOmniVariant(configValue, modelValue);
         const acceptsVideoReferences = omni === "reference-to-video" || omni === "transformation";
         const supportsElements = omni !== "transformation";
-        if (!text && !isAutoDLConfig(configValue, modelValue)) {
+        if (!text && gemini !== "upscale" && !isAutoDLConfig(configValue, modelValue)) {
             message.error("请输入视频提示词");
             return null;
         }
@@ -691,7 +695,7 @@ export default function VideoPage() {
             }
         }
         const magi2 = modelKey(modelValue) === "magi-2" && videoChannelProtocol(configValue, modelValue) === "apimart";
-        if (!magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && !isAgnesVideoV25Model(modelValue)) {
+        if (!gemini && !magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && !isAgnesVideoV25Model(modelValue)) {
             const limits = channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "ark" && (modelKey(modelValue).includes("seedance-2-5") || modelKey(modelValue).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
             const videoReferenceError = seedanceVideoReferenceError(videoReferenceItems, limits);
             if (videoReferenceError) {
@@ -699,8 +703,13 @@ export default function VideoPage() {
                 return null;
             }
         }
+        if (gemini && (firstFrameItem || lastFrameItem)) {
+            message.error("此Gemini端点不使用首尾帧，请先移除首尾帧设置");
+            return null;
+        }
         const frameReferencesEnabled = !kling && supportsVideoFrameReferences(modelValue, channelProtocolForConfig({ ...configValue, model: modelValue }));
         const normalizedConfig = buildVideoConfig({ ...configValue, videoNegativePrompt: currentNegativePrompt }, modelValue);
+        if (geminiVideoUsesSourceDuration(modelValue) && videoReferenceItems[0]?.durationMs) normalizedConfig.videoSeconds = String(Math.ceil(videoReferenceItems[0].durationMs / 1000));
         if (omni === "reference-to-video" && videoReferenceItems.length) normalizedConfig.videoGenerateAudio = "false";
         const imageReferences = omni === "text-to-video" ? [] : omni === "reference-to-video" ? [...referenceItems] : [...referenceItems].slice(0, kling ? omni === "transformation" ? 4 : 2 : referenceItems.length);
         return { text, model: modelValue, config: normalizedConfig, references: imageReferences, firstFrame: frameReferencesEnabled ? firstFrameItem : null, lastFrame: frameReferencesEnabled ? lastFrameItem : null, videoReferences: acceptsVideoReferences ? [...videoReferenceItems].slice(0, 1) : kling ? [] : [...videoReferenceItems], audioReferences: kling ? [] : [...audioReferenceItems], taskCount: normalizeVideoCount(taskCountValue) };
@@ -995,7 +1004,7 @@ export default function VideoPage() {
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
         const insertImage = async () => {
             if (!referenceImageLimit) {
-                message.warning("当前 Kling 模型不支持参考图");
+                message.warning("当前模型不支持参考图");
                 return;
             }
             if (payload.kind !== "image") {
@@ -1024,8 +1033,8 @@ export default function VideoPage() {
             setVideoReferences((value) => [...value, { id: nanoid(), name: payload.title, type: payload.mimeType || "video/mp4", url: payload.url, storageKey: payload.storageKey, width: payload.width, height: payload.height, bytes: payload.bytes }].slice(0, videoReferenceLimit));
         };
         const insertAudio = () => {
-            if (isKlingWorkbench) {
-                message.warning("当前 Kling v2.6 不支持参考音频");
+            if (isKlingWorkbench || gemini) {
+                message.warning("当前模型不支持参考音频");
                 return;
             }
             if (payload.kind !== "audio") {
@@ -1634,6 +1643,7 @@ function WorkbenchPanel({
     bottomSettingsCollapsed?: boolean;
     setBottomSettingsCollapsed?: (value: boolean) => void;
 }) {
+    const gemini = config.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const omniLimits = omniReferenceLimits({ ...config, model, videoModel: model });
     const referenceMode = config.videoReferenceMode || (firstFrame || lastFrame ? "frames" : "omni");
     const pickerUsesFrames = Boolean(omniLimits) && referenceMode === "frames";
@@ -1642,11 +1652,11 @@ function WorkbenchPanel({
     const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, inputImageCount: Number(pickerReferences.hasImageReferences) });
     const billingRate = modelCreditRate(modelCosts, model, config.vquality);
     const actualBilling = billingRate?.billingMode === "fal_actual";
-    const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">{actualBilling ? "视频部分预扣估算" : "预估"} <CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点{taskCount > 1 ? `（${taskCount} 个任务）` : ""}{actualBilling ? `；待官方完整账单 × ${billingRate?.billingMultiplier} 倍结算，输入 Token 用量另以账单为准` : ""}</span> : null;
+    const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">{actualBilling ? geminiVideoUsesSourceDuration(model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算" : "预估"} <CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点{taskCount > 1 ? `（${taskCount} 个任务）` : ""}{actualBilling ? `；待官方完整账单 × ${billingRate?.billingMultiplier} 倍结算、多退少补，输入 Token 用量另以账单为准` : ""}</span> : null;
     const referenceModeControl = omniLimits ? <div className="space-y-2"><div className="text-xs opacity-65">生成方式</div><div className="flex gap-2">{(["frames", "omni"] as const).map((mode) => <Button key={mode} type={referenceMode === mode ? "primary" : "default"} onClick={() => updateConfig("videoReferenceMode", mode)}>{mode === "omni" ? "全能参考" : "首尾帧"}</Button>)}</div><div className="text-xs opacity-65">{referenceMode === "omni" ? `最多 ${omniLimits.images} 张图片、${omniLimits.videos} 个视频、${omniLimits.audios} 个音频；首尾帧不参与生成。` : "指定首帧后生成；普通参考素材不参与生成。"}</div></div> : null;
     const frameReferencesEnabled = (!omniLimits || referenceMode === "frames") && (Boolean(config.videoWorkflowRef) || supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model })));
     const magi2 = !config.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(config, model) === "apimart";
-    const referenceLimits = magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
+    const referenceLimits = gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
         || (channelProtocolForConfig({ ...config, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")))) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
     const autodl = !config.videoWorkflowRef && isAutoDLConfig(config, model);
     const { data: autodlWorkflow } = useAutoDLWorkflow(config, model);
@@ -1669,6 +1679,16 @@ function WorkbenchPanel({
     const initializedKlingV3BottomSecondsRef = useRef(false);
 
     const handleVideoModelChange = (nextModel: string, channelId?: string) => {
+        const operation = geminiVideoOperation(nextModel, channelProtocolForConfig({ ...config, model: nextModel, videoModel: nextModel, videoChannelId: channelId || config.videoChannelId, activeChannelId: channelId || config.activeChannelId }));
+        if (operation) {
+            updateConfig("videoModel", nextModel);
+            if (channelId) updateConfig("videoChannelId", channelId);
+            updateConfig("vquality", operation === "upscale" ? "1080p" : "720p");
+            if (operation === "extend" || operation === "reference-to-video") updateConfig("videoSeconds", "8");
+            if (operation === "reference-to-video") updateConfig("size", "16:9");
+            return;
+        }
+
         const nextConfig = { ...config, model: nextModel, videoModel: nextModel, ...(channelId ? { activeChannelId: channelId, videoChannelId: channelId } : {}) };
         const nextProtocol = channelProtocolForConfig(nextConfig);
         const profile = videoModelProfile(nextModel, nextProtocol, modelMetadataForConfig(nextConfig, nextModel));
@@ -1693,6 +1713,15 @@ function WorkbenchPanel({
     };
 
     useEffect(() => {
+        if (!gemini) return;
+        const resolution = config.vquality.toLowerCase().replace(/p$/, "");
+        if (!geminiVideoResolutions(gemini).some((value) => value.replace(/p$/, "") === resolution)) updateConfig("vquality", gemini === "upscale" ? "1080p" : "720p");
+        if (gemini === "reference-to-video" && !geminiVideoRatio(config.size)) updateConfig("size", "16:9");
+        const seconds = Number(config.videoSeconds);
+        if ((gemini === "extend" || gemini === "reference-to-video") && (!Number.isInteger(seconds) || seconds < 3 || seconds > (gemini === "extend" ? 10 : 15))) updateConfig("videoSeconds", "8");
+    }, [gemini, config.vquality, config.size, config.videoSeconds, updateConfig]);
+
+    useEffect(() => {
         if (klingBottomVariant !== "v3" || initializedKlingV3BottomSecondsRef.current) return;
         initializedKlingV3BottomSecondsRef.current = true;
         if (String(config.videoSeconds || "").trim() === "6") updateConfig("videoSeconds", "3");
@@ -1706,8 +1735,10 @@ function WorkbenchPanel({
                         <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
                             <Input.TextArea
                                 value={prompt}
+                                disabled={gemini === "upscale"}
+                                maxLength={gemini ? 20000 : undefined}
                                 onChange={(event) => onPromptChange(event.target.value)}
-                                placeholder="描述镜头运动、主体动作、场景氛围和画面风格"
+                                placeholder={gemini === "upscale" ? "视频超分无需提示词，请添加原视频并选择目标分辨率" : "描述镜头运动、主体动作、场景氛围和画面风格"}
                                 autoSize={{ minRows: 2, maxRows: 4 }}
                                 className="rounded-2xl"
                                 onPressEnter={(event) => {
@@ -1742,6 +1773,12 @@ function WorkbenchPanel({
                             </label>
                             {klingBottom ? (
                                 <KlingV26BottomSettings config={config} updateConfig={updateConfig} generateAudio={generateAudio} isKlingV3={klingBottomVariant === "v3"} />
+                            ) : gemini ? (
+                                <>
+                                    <QuickSelect label="清晰度" value={config.vquality.toLowerCase().replace(/p$/, "")} options={geminiVideoResolutions(gemini).map((value) => ({ value: value.replace(/p$/, ""), label: value === "4k" ? "4K" : value }))} onChange={(value) => updateConfig("vquality", value)} />
+                                    {gemini === "reference-to-video" ? <QuickSelect label="比例" value={geminiVideoRatio(config.size) || "16:9"} options={[{ value: "16:9", label: "16:9" }, { value: "9:16", label: "9:16" }]} onChange={(value) => updateConfig("size", value)} /> : null}
+                                    {gemini === "extend" || gemini === "reference-to-video" ? <QuickNumber label={gemini === "extend" ? "新增秒数" : "秒数"} value={config.videoSeconds || "8"} min={3} max={gemini === "extend" ? 10 : 15} onChange={(value) => updateConfig("videoSeconds", value)} /> : null}
+                                </>
                             ) : (
                                 <>
                                     <QuickSelect label="清晰度" value={normalizeVideoResolutionValue(config.vquality)} options={profileResolutionOptions || (isSeedanceVideoConfig(config) ? videoResolutionOptions.slice(0, 3) : videoResolutionOptions)} onChange={(value) => { updateConfig("vquality", value); updateConfig("size", videoSizeForResolution(value, config.size)); }} />
@@ -1757,6 +1794,7 @@ function WorkbenchPanel({
                                 {pendingCount ? `${pendingCount} 生成中` : "开始创作"}
                             </Button>
                         </div>
+                        {gemini ? <div className="text-xs leading-5 text-muted-foreground">{geminiVideoHint(gemini)}</div> : null}
                         {creditEstimate}
                         {firstFrame || lastFrame || references.length || videoReferences.length || audioReferences.length ? (
                             <div className="grid gap-2">
@@ -1786,17 +1824,17 @@ function WorkbenchPanel({
                             <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={onOpenPromptLibrary}>提示词库</Button>
                             <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onOpenAssetPicker()}>我的素材</Button>
                         </div>
-                        <Input.TextArea value={prompt} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder="描述镜头运动、主体动作、场景氛围和画面风格" />
+                        <Input.TextArea value={prompt} disabled={gemini === "upscale"} maxLength={gemini ? 20000 : undefined} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder={gemini === "upscale" ? "视频超分无需提示词，请添加原视频并选择目标分辨率" : "描述镜头运动、主体动作、场景氛围和画面风格"} />
                     </div>
                 </WorkbenchSection>
                 {referenceModeControl}
-                {frameReferencesEnabled ? (
-                    <WorkbenchSection title="首尾帧" count={[firstFrame, lastFrame].filter(Boolean).length}>
+                {frameReferencesEnabled || (gemini && (firstFrame || lastFrame)) ? (
+                    <WorkbenchSection title={gemini ? "请移除首尾帧" : "首尾帧"} count={[firstFrame, lastFrame].filter(Boolean).length}>
                         <FrameReferenceStrip firstFrame={firstFrame} lastFrame={lastFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onRemoveFrame={onRemoveFrame} />
                     </WorkbenchSection>
                 ) : null}
                 {!omniLimits || referenceMode === "omni" ? <>
-                <WorkbenchSection title="参考图" count={references.length}>
+                {!gemini || gemini === "reference-to-video" || Boolean(references.length) ? <WorkbenchSection title="参考图" count={references.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteReferences}>剪切板</Button>
@@ -1805,8 +1843,8 @@ function WorkbenchPanel({
                         </div>
                         <ReferenceImageStrip references={references} maxCount={referenceLimits.images} onRemoveReference={onRemoveReference} onMoveReference={onMoveReference} />
                     </div>
-                </WorkbenchSection>
-                <WorkbenchSection title="参考视频" count={videoReferences.length}>
+                </WorkbenchSection> : null}
+                <WorkbenchSection title={gemini && gemini !== "reference-to-video" ? "原视频" : "参考视频"} count={videoReferences.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteVideoReferences}>剪贴板</Button>
@@ -1816,7 +1854,7 @@ function WorkbenchPanel({
                         <ReferenceVideoStrip references={videoReferences} maxCount={referenceLimits.videos} onRemoveReference={onRemoveVideoReference} onMoveReference={onMoveVideoReference} />
                     </div>
                 </WorkbenchSection>
-                <WorkbenchSection title="参考音频" count={audioReferences.length}>
+                {!gemini || Boolean(audioReferences.length) ? <WorkbenchSection title="参考音频" count={audioReferences.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteAudioReferences}>剪贴板</Button>
@@ -1825,9 +1863,10 @@ function WorkbenchPanel({
                         </div>
                         <ReferenceAudioStrip references={audioReferences} maxCount={referenceLimits.audios} onRemoveReference={onRemoveAudioReference} onMoveReference={onMoveAudioReference} />
                     </div>
-                </WorkbenchSection>
+                </WorkbenchSection> : null}
                 </> : null}
                 {motionControl ? <CharacterOrientationSetting value={config.videoCharacterOrientation} onChange={(value) => updateConfig("videoCharacterOrientation", value)} /> : null}
+                {gemini ? <div className="text-xs leading-5 text-muted-foreground">{geminiVideoHint(gemini)}</div> : null}
                 <GenerationSettings {...pickerReferences} config={config} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
                 <WorkbenchSection title="任务数量">
                     <TaskCountControl value={taskCount} onChange={onTaskCountChange} />
@@ -2079,6 +2118,15 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, has
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const handleVideoModelChange = (nextModel: string, channelId?: string) => {
         const nextConfig = { ...config, model: nextModel, videoModel: nextModel, ...(channelId ? { activeChannelId: channelId, videoChannelId: channelId } : {}) };
+        const operation = geminiVideoOperation(nextModel, channelProtocolForConfig(nextConfig));
+        if (operation) {
+            updateConfig("videoModel", nextModel);
+            if (channelId) updateConfig("videoChannelId", channelId);
+            updateConfig("vquality", operation === "upscale" ? "1080p" : "720p");
+            if (operation === "extend" || operation === "reference-to-video") updateConfig("videoSeconds", "8");
+            if (operation === "reference-to-video") updateConfig("size", "16:9");
+            return;
+        }
         const profile = videoModelProfile(nextModel, channelProtocolForConfig(nextConfig), modelMetadataForConfig(nextConfig, nextModel));
         updateConfig("videoModel", nextModel);
         if (channelId) updateConfig("videoChannelId", channelId);

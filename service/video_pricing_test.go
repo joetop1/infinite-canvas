@@ -144,3 +144,40 @@ func TestActualVideoBillingSettingsRejectZeroReserveWithSafeDetail(t *testing.T)
 		t.Fatal("conflicting factors need a safe validation message")
 	}
 }
+
+func TestGeminiFamilyActualQuotesUseReviewedReserveBasis(t *testing.T) {
+	const prefix = "google/gemini-omni-flash/v1.2/"
+	channel := billingFixtureChannel()
+	for _, tc := range []struct {
+		mode, body string
+		want       float64
+	}{
+		{"edit", `{"prompt":"edit","resolution":"720p","video_url":"https://example.com/v"}`, 184.35},
+		{"upscale", `{"resolution":"1080p","video_url":"https://example.com/v"}`, 184.35},
+		{"extend", `{"prompt":"continue","duration":8,"resolution":"720p","video_url":"https://example.com/v"}`, 98.32},
+		{"reference-to-video", `{"prompt":"scene","duration":3,"resolution":"720p","aspect_ratio":"16:9","image_urls":["https://example.com/i"]}`, 36.87},
+	} {
+		name := prefix + tc.mode
+		costs := []model.ModelCost{{Model: name, Resolution: "720", Credits: 12.29, BillingMode: "fal_actual", BillingMultiplier: 1.5}, {Model: name, Resolution: "1080", Credits: 12.29, BillingMode: "fal_actual", BillingMultiplier: 1.5}}
+		quote, err := videoBillingQuote(costs, channel, name, "360", 1, []byte(tc.body))
+		if err != nil || quote.Credits != tc.want || quote.BillingMode != "fal_actual" || quote.BillingMultiplier != 1.5 || quote.BillingChannelFingerprint != FalBillingChannelFingerprint(channel, name) {
+			t.Fatalf("%s quote=%+v err=%v", tc.mode, quote, err)
+		}
+		if err := validateActualVideoModelCosts(costs); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := videoBillingQuote(nil, channel, name, "720", 8, []byte(tc.body)); err == nil {
+			t.Fatal("missing sync configuration allowed a free request")
+		}
+		if _, err := videoModelCost(costs, channel, name, "720", 8, nil); err == nil {
+			t.Fatal("legacy path bypassed full bill settlement")
+		}
+	}
+}
+
+func TestGeminiFamilyBillingRejectsQueryIdentity(t *testing.T) {
+	name := "google/gemini-omni-flash/v1.2/edit?custom=1"
+	if err := validateActualVideoModelCosts([]model.ModelCost{{Model: name, Credits: 12.29, BillingMode: "fal_actual", BillingMultiplier: 1.5}}); err == nil {
+		t.Fatal("billing identity with unmatchable provider suffix accepted")
+	}
+}

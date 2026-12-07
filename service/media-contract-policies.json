@@ -15,5 +15,26 @@
     "referenceMinSeconds": 3,
     "referenceMaxSeconds": 15,
     "referenceTotalSeconds": 15
+  },
+  "google/gemini-omni-flash/v1.2/edit": {
+    "nativeAudio": true,
+    "maxReferences": 1,
+    "referenceMaxSeconds": 15,
+    "referenceTotalSeconds": 15
+  },
+  "google/gemini-omni-flash/v1.2/extend": {
+    "nativeAudio": true,
+    "maxReferences": 1
+  },
+  "google/gemini-omni-flash/v1.2/reference-to-video": {
+    "nativeAudio": true,
+    "maxReferences": 13,
+    "referenceMaxSeconds": 15
+  },
+  "google/gemini-omni-flash/v1.2/upscale": {
+    "nativeAudio": true,
+    "maxReferences": 1,
+    "referenceMaxSeconds": 15,
+    "referenceTotalSeconds": 15
   }
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Plus, Settings2, Trash2, Video as VideoIcon, X } from "lucide-react";
@@ -72,7 +74,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, frameOption
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={buttonIcon || <Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">
                         {config.videoEditing ? "视频编辑 · " : null}{!visualOnly && metadata?.videoReferenceMode ? <>{metadata.videoReferenceMode === "omni" ? "全能参考" : "首尾帧"} · </> : null}{videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)}
-                        {visualOnly ? null : <> · {videoSecondsLabel(config.videoSeconds)}</>}
+                        {visualOnly ? null : <> · {geminiVideoUsesSourceDuration(config.model || config.videoModel) ? "时长跟随原片" : videoSecondsLabel(config.videoSeconds)}</>}
                     </span>
                 </Button>
             </span>
@@ -91,6 +93,7 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
     const topPlacement = placement?.startsWith("top");
     const style = { position: "fixed", zIndex: 1200, width, left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)), ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }), background: theme.toolbar.panel, borderRadius: 18, boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)", padding: 18, overflowY: "auto", color: theme.node.text } as const;
     const model = config.model || config.videoModel || "";
+    const gemini = geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const isAPIMartKlingV3 = isAPIMartKlingV3Config(config, model);
     const isKIEKlingV3 = isKIEKlingV3Config(config, model);
     const kieKlingOmni = kieKlingOmniVariant(config, model);
@@ -124,7 +127,8 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
                         </div>
                     </CanvasSettingGroup>
                 ) : null}
-                {config.videoEditing ? <>
+                {gemini && (firstFrameNodeId || lastFrameNodeId) ? <Button size="small" onClick={() => onFrameChange?.({ firstFrameNodeId: undefined, lastFrameNodeId: undefined })}>清除不支持的首尾帧</Button> : null}
+                {config.videoEditing && !gemini ? <>
                     <div className="text-sm leading-6" style={{ color: theme.node.muted }}>编辑原视频，时长跟随原片。原片需为 3–15 秒，支持最多 4 张参考图。输出为 {config.model.includes("/pro/") ? "1080p" : "720p"}；不支持首尾帧或参考音频。</div>
                     <div className="flex items-center justify-between text-sm"><span>保留原视频声音</span><Switch checked={metadata?.videoKeepAudio !== false} onChange={(value) => onMetadataChange?.({ videoKeepAudio: value })} /></div>
                 </> : <VideoSettingsPanel config={config} modelName={visualOnly ? config.videoModel || config.model : undefined} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} showTitle={false} className="space-y-4" hideNegativePrompt={isKlingV3} visualOnly={visualOnly} />}

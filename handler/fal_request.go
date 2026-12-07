@@ -41,6 +41,9 @@ func normalizeFalDirectBody(raw []byte, contentType string, modelName string, en
 	if endpoint == "/videos" && spec.ModelPath == "minimax/h3-max/reference-to-video" {
 		return normalizeFalH3MaxBody(body, spec, out)
 	}
+	if endpoint == "/videos" && service.GeminiFamilyContractMode(spec.ModelPath) != "" {
+		return normalizeFalGeminiFamilyBody(body, spec)
+	}
 
 	if endpoint == "/videos" && (spec.ModelPath == "fal-ai/kling-video/o3/pro/video-to-video/edit" || spec.ModelPath == "fal-ai/kling-video/o3/standard/video-to-video/edit") {
 		videos := readDirectReferences(body, "video_reference[]")
@@ -139,6 +142,90 @@ func normalizeFalDirectBody(raw []byte, contentType string, modelName string, en
 		}
 	}
 	return json.Marshal(out)
+}
+
+func normalizeFalGeminiFamilyBody(body map[string]any, spec directModelSpec) ([]byte, error) {
+	mode := service.GeminiFamilyContractMode(spec.ModelPath)
+	if len(spec.Fields) > 0 {
+		return nil, errors.New("此 Gemini 端点不支持参考字段改名，请使用已适配的素材输入")
+	}
+	if err := service.ValidateGeminiFamilyCanonicalInput(spec.ModelPath, body); err != nil {
+		return nil, err
+	}
+	images, err := readFalGeminiFamilyReferences(body, "input_reference[]")
+	if err != nil {
+		return nil, err
+	}
+	videos, err := readFalGeminiFamilyReferences(body, "video_reference[]")
+	if err != nil {
+		return nil, err
+	}
+	resolution := firstNonEmpty(readDirectString(body["resolution_name"]), readDirectString(body["resolution"]), "720p")
+	if mode == "upscale" && readDirectString(body["resolution_name"]) == "" && readDirectString(body["resolution"]) == "" {
+		resolution = "1080p"
+	}
+	out := map[string]any{"resolution": resolution}
+	if mode != "upscale" {
+		out["prompt"] = readDirectString(body["prompt"])
+	}
+	if mode == "reference-to-video" {
+		if len(images) > 0 {
+			out["image_urls"] = images
+		}
+		if len(videos) > 0 {
+			out["reference_video_urls"] = videos
+		}
+		out["aspect_ratio"] = "16:9"
+		if ratio := directAspectRatio(body["size"]); ratio != "" {
+			out["aspect_ratio"] = ratio
+		}
+	} else {
+		if len(videos) != 1 {
+			return nil, errors.New("此 Gemini 端点需要且只接受一段源视频")
+		}
+		out["video_url"] = videos[0]
+	}
+	if mode == "extend" || mode == "reference-to-video" {
+		out["duration"] = firstNonEmpty(readDirectString(body["seconds"]), "8")
+	}
+	applyDirectModelParams(out, spec.Params)
+	resolution = strings.ToLower(readDirectString(out["resolution"]))
+	if !strings.HasSuffix(resolution, "k") {
+		resolution = strings.TrimSuffix(resolution, "p") + "p"
+	}
+	out["resolution"] = resolution
+	if mode == "extend" || mode == "reference-to-video" {
+		duration, err := strconv.Atoi(readDirectString(out["duration"]))
+		if err != nil {
+			return nil, errors.New("Gemini 生成时长必须为整数")
+		}
+		out["duration"] = duration
+	}
+	if err := service.ValidateGeminiFamilyInput(spec.ModelPath, out); err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+// Unlike the generic mapper, never drop a malformed entry from a supplied list.
+func readFalGeminiFamilyReferences(body map[string]any, key string) ([]string, error) {
+	value, exists := body[key]
+	if !exists || value == nil {
+		return nil, nil
+	}
+	items, ok := value.([]any)
+	if !ok {
+		items = []any{value}
+	}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok || !isDirectReferenceValue(text) {
+			return nil, fmt.Errorf("Gemini 素材 %s 包含无效地址，请重新添加", key)
+		}
+		result = append(result, strings.TrimSpace(text))
+	}
+	return result, nil
 }
 
 func prepareFalRequest(input aiProtocolRequest) (aiProtocolRequest, bool, error) {

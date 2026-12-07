@@ -1,5 +1,7 @@
 "use client";
 
+import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+
 import { imageModelCapabilityError } from "@/lib/image-model-capabilities";
 import { supportsVideoEditing } from "@/lib/video-editing";
 
@@ -74,7 +76,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const hasVideoImageReferences = mode === "video" && (framesOnly ? Boolean(node.metadata?.firstFrameNodeId || node.metadata?.lastFrameNodeId) : mentionReferences.some((reference) => reference.active && reference.kind === "image") || connectedNodes.some((item) => isCanvasImageNodeType(item.type)) || (!omniLimits && Boolean(node.metadata?.firstFrameNodeId || node.metadata?.lastFrameNodeId)));
     const hasVideoReferences = mode === "video" && !framesOnly && mentionReferences.some((reference) => reference.active && reference.kind === "video");
     const hasAudioReferences = mode === "video" && !framesOnly && mentionReferences.some((reference) => reference.active && reference.kind === "audio");
-    const editModelError = node.metadata?.videoEditing && !supportsVideoEditing(config.model, channelProtocolForConfig(config)) ? "请选择已适配的视频编辑模型" : "";
+    const editModelError = node.metadata?.videoEditing && !geminiVideoOperation(config.model, channelProtocolForConfig(config)) && !supportsVideoEditing(config.model, channelProtocolForConfig(config)) ? "请选择已适配的视频编辑模型" : "";
     const videoReferenceError = editModelError || (mode === "video" && !node.metadata?.workflowRef ? videoModelReferenceError(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }), { hasImageReferences: hasVideoImageReferences, hasVideoReferences, hasAudioReferences }, modelMetadataForConfig(config, config.model)) : "");
     const hasImageReferences = hasImageContent || mentionReferences.some((reference) => reference.active && reference.kind === "image") || connectedNodes.some((item) => isCanvasImageNodeType(item.type));
     const imageReferenceError = mode === "image" && !node.metadata?.workflowRef ? imageModelCapabilityError(modelMetadataForConfig(config, config.model, "image"), { hasReferences: hasImageReferences, panorama: isPanorama }) : "";
@@ -99,7 +101,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         onPromptChange(node.id, value);
     };
 
-    const canSubmit = node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (mode !== "text" && Boolean(node.metadata?.workflowRef)) || (mode === "video" && isAutoDLConfig(config) && getAutoDLCapabilities(autodlWorkflow)?.promptRequired === false) || (isPanorama && (hasImageContent || mentionReferences.length > 0));
+    const isGeminiUpscale = mode === "video" && geminiVideoOperation(config.model, channelProtocolForConfig(config)) === "upscale";
+    const canSubmit = (isGeminiUpscale && hasVideoReferences) || node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (mode !== "text" && Boolean(node.metadata?.workflowRef)) || (mode === "video" && isAutoDLConfig(config) && getAutoDLCapabilities(autodlWorkflow)?.promptRequired === false) || (isPanorama && (hasImageContent || mentionReferences.length > 0));
 
     const submit = () => {
         const text = prompt.trim();
@@ -118,13 +121,14 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         >
             <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} movableIds={movableReferenceIds} onMove={onMoveReference} onStartSelection={onStartReferenceSelection} />
             <CanvasPromptChipInput
-                value={prompt}
+                value={isGeminiUpscale ? "" : prompt}
+                readOnly={isGeminiUpscale}
                 references={mentionReferences}
                 onChange={updatePrompt}
                 onSubmit={submit}
                 className="thin-scrollbar h-32 w-full resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
                 style={{ background: "transparent", color: theme.node.text }}
-                placeholder={isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
+                placeholder={isGeminiUpscale ? "视频超分无需提示词，请连接原视频并选择目标分辨率" : isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
             />
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
@@ -184,18 +188,19 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 </Button>
                 </div>
             </div>
-            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">视频部分预扣估算，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算；输入 Token 用量另以账单为准。</div> : null}
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补；输入 Token 用量另以账单为准。</div> : null}
             {modelError ? <div className="mt-1 text-xs text-red-500">{modelError}</div> : null}
             <Modal title="编辑提示词" open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
                     <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} movableIds={movableReferenceIds} onMove={onMoveReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
                     <CanvasPromptChipInput
-                        value={prompt}
+                        value={isGeminiUpscale ? "" : prompt}
+                        readOnly={isGeminiUpscale}
                         references={mentionReferences}
                         onChange={updatePrompt}
                         className="thin-scrollbar h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-2xl border p-4 text-[15px] leading-6 outline-none"
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
-                        placeholder={isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
+                        placeholder={isGeminiUpscale ? "视频超分无需提示词，请连接原视频并选择目标分辨率" : isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
                     />
                 </div>
             </Modal>

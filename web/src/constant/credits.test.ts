@@ -33,3 +33,19 @@ test("actual bill mode estimates only the reserve and keeps the row's saved mult
     assert.equal(requestCreditCost({ ...options, model: "omni", modelCosts: [actual], seconds: 6, inputImageCount: 10 }), 90);
     assert.equal(modelCreditCost([actual], "omni", "720p"), 15);
 });
+
+
+test("Gemini edit and upscale conservatively reserve 15 seconds of video in actual-bill mode", () => {
+    for (const operation of ["edit", "upscale"]) {
+        const model = `google/gemini-omni-flash/v1.2/${operation}`;
+        const rate = { model, credits: 12, billingMode: "fal_actual" as const, billingMultiplier: 1.5 };
+        assert.equal(requestCreditCost({ ...options, model, modelCosts: [rate], seconds: 1 }), 180);
+        assert.equal(requestCreditCost({ ...options, model, modelCosts: [rate], seconds: 6 }), 180);
+        assert.equal(requestCreditCost({ ...options, model, modelCosts: [rate], seconds: 15 }), 180);
+        assert.equal(requestCreditCost({ ...options, model, modelCosts: [{ model, credits: 12 }], seconds: 6 }), 72);
+    }
+    for (const operation of ["extend", "reference-to-video", "image-to-video"]) {
+        const model = `google/gemini-omni-flash/v1.2/${operation}`;
+        assert.equal(requestCreditCost({ ...options, model, modelCosts: [{ model, credits: 12, billingMode: "fal_actual" }], seconds: 8 }), 96);
+    }
+});

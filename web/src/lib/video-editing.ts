@@ -1,9 +1,11 @@
+import { geminiVideoInputError, geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { normalizeLocalChannels, type AiConfig } from "@/stores/use-config-store";
 import type { VideoReferenceInput } from "@/services/api/video";
 
 export const VIDEO_EDIT_MODELS = [
     "fal-ai/kling-video/o3/pro/video-to-video/edit",
     "fal-ai/kling-video/o3/standard/video-to-video/edit",
+    "google/gemini-omni-flash/v1.2/edit",
 ];
 
 export function supportsVideoEditing(model: string, protocol: string) {
@@ -20,7 +22,8 @@ export function preferredVideoEditor(config: AiConfig) {
     return options.find((item) => item.model === config.videoModel && item.channelId === config.videoChannelId) || options[0];
 }
 
-export function videoEditingInputError(input: Required<VideoReferenceInput>) {
+export function videoEditingInputError(input: Required<VideoReferenceInput>, model = "") {
+    if (geminiVideoOperation(model) === "edit") return geminiVideoInputError("edit", { vquality: "720p" }, input);
     if (input.videoReferences.length !== 1) return "视频编辑需要且只支持一段原视频";
     if (input.references.length > 4) return "Kling O3 编辑最多支持 4 张参考图";
     if (input.audioReferences.length || input.firstFrame || input.lastFrame) return "视频编辑使用原视频和参考图片，请移除音频及首尾帧设置";

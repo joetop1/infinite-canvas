@@ -14,6 +14,14 @@ import (
 	"github.com/tigerowo/infinite-canvas/repository"
 )
 
+// Submission recovery must wait beyond the longest live callback, including
+// media validation, so it cannot discard a subsequently accepted upstream ID.
+const (
+	videoSubmissionTimeout    = 2 * time.Minute
+	maxVideoSubmissionTimeout = 6 * time.Minute
+	videoSubmissionStaleAfter = maxVideoSubmissionTimeout + time.Minute
+)
+
 var ErrVideoTaskKeyConflict = errors.New("同一个视频任务编号对应了不同请求；请刷新页面后再生成")
 
 // VideoSubmission is the provider-specific outcome normalized by the adapter.
@@ -100,12 +108,22 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 	stopCtx, cleanup, stopErr := CanvasTaskContext("video", input.UserID, task.ID)
 	if stopErr != nil {
 		if saved, found, err := repository.GetVideoTaskByID(task.ID); err == nil && found && saved.Status == "cancelled" {
+			if err := finalizeKnownUnsentCancelledGemini(input, task.ID); err != nil {
+				return saved, true, err
+			}
+			if updated, ok, readErr := repository.GetVideoTaskByID(task.ID); readErr == nil && ok {
+				saved = updated
+			}
 			return saved, true, nil
 		}
 		return task, true, stopErr
 	}
 	defer cleanup()
-	requestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	submissionTimeout := videoSubmissionTimeout
+	if GeminiFamilyContractMode(input.Model) != "" {
+		submissionTimeout = maxVideoSubmissionTimeout
+	}
+	requestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), submissionTimeout)
 	defer cancel()
 	stopCancel := context.AfterFunc(stopCtx, cancel)
 	defer stopCancel()
@@ -167,6 +185,15 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 		return task, true, fmt.Errorf("视频任务已保存，但更新提交状态失败：%w", err)
 	}
 	if !changed {
+		if canFinalizeCancelledGeminiRejection(input, result, submitErr) {
+			if err := finalizeKnownUnsentCancelledGemini(input, task.ID); err != nil {
+				return task, true, err
+			}
+		} else if canRetainCancelledGeminiSubmission(input, result, submitErr) {
+			if _, err := repository.RetainCancelledGeminiSubmission(input.UserID, task.ID, input.Fingerprint, result.UpstreamTaskID, result.UpstreamVideoID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+				return task, true, fmt.Errorf("已取消任务的上游编号保存失败，请核对原请求：%w", err)
+			}
+		}
 		if saved, ok, readErr := repository.GetVideoTaskByID(task.ID); readErr == nil && ok {
 			task = saved
 		}
@@ -175,4 +202,31 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 		WakeVideoTaskPoller()
 	}
 	return task, true, nil
+}
+
+// The result guard is deliberately stronger than "no task ID": a timeout can
+// also lack an ID even though the provider accepted and charged the request.
+func canFinalizeCancelledGeminiRejection(input VideoGenerationInput, result VideoSubmission, submitErr error) bool {
+	return isActualGeminiFamilySubmission(input) && submitErr == nil && result.Rejected && !result.Accepted && !result.ContentAvailable && strings.TrimSpace(result.UpstreamTaskID) == "" && strings.TrimSpace(result.UpstreamVideoID) == "" && strings.TrimSpace(result.VideoURL) == ""
+}
+
+func isActualGeminiFamilySubmission(input VideoGenerationInput) bool {
+	mode := GeminiFamilyContractMode(input.Model)
+	return mode != "" && input.Model == "google/gemini-omni-flash/v1.2/"+mode && input.BillingMode == "fal_actual"
+}
+
+// Both callers have positive evidence that no paid request remains possible:
+// cancellation was seen before invoking the callback, or it explicitly rejected.
+func finalizeKnownUnsentCancelledGemini(input VideoGenerationInput, taskID string) error {
+	if !isActualGeminiFamilySubmission(input) {
+		return nil
+	}
+	if _, err := repository.RefundCancelledGeminiBeforeSubmit(input.UserID, taskID, input.Fingerprint, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return fmt.Errorf("提交前取消的预扣返还失败，请稍后核对任务：%w", err)
+	}
+	return nil
+}
+
+func canRetainCancelledGeminiSubmission(input VideoGenerationInput, result VideoSubmission, submitErr error) bool {
+	return isActualGeminiFamilySubmission(input) && submitErr == nil && result.Accepted && !result.Rejected && strings.TrimSpace(result.UpstreamTaskID) != ""
 }

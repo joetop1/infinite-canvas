@@ -1,5 +1,7 @@
 "use client";
 
+import { geminiVideoHint, geminiVideoOperation, geminiVideoRatio, geminiVideoSettingsContract } from "@/lib/gemini-omni-video";
+
 import { modelMetadataForConfig, type MediaContract } from "@/lib/openrouter-catalog";
 
 import { useEffect, type CSSProperties, type ReactNode } from "react";
@@ -53,6 +55,8 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
     const autodl = isAutoDLConfig(config, model);
     const { data: workflow } = useAutoDLWorkflow(config, model);
     const contract = modelMetadataForConfig(config, model)?.generation_contract;
+    const gemini = geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
+    if (gemini) return <><ContractVideoSettings config={config} contract={geminiVideoSettingsContract(gemini)} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} visualOnly={visualOnly} /><div className="text-xs leading-5" style={{ color: theme.node.muted }}>{geminiVideoHint(gemini)}</div></>;
     if (contract?.status === "ready") return <ContractVideoSettings config={config} contract={contract} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} visualOnly={visualOnly} />;
     if (isAPIMartKlingV26Config(config, modelName || config.model || config.videoModel) || isAPIMartKlingV3Config(config, modelName || config.model || config.videoModel) || isKIEKlingV3Config(config, modelName || config.model || config.videoModel)) {
         return <KlingV26VideoSettingsPanel config={config} modelName={modelName} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} hideNegativePrompt={hideNegativePrompt} visualOnly={visualOnly} />;
@@ -277,9 +281,10 @@ function ContractVideoSettings({ config, contract, onConfigChange, theme, showTi
     const normalized = (value: string) => value.toLowerCase().replace(/p$/, "");
     useEffect(() => {
         if (resolutions.length && !resolutions.some((value) => normalized(value) === normalized(config.vquality))) onConfigChange("vquality", String(fields.resolution?.default ?? resolutions[0]));
+        if (geminiVideoOperation(config.model || config.videoModel) && ratios.length && !ratios.includes(geminiVideoRatio(config.size))) onConfigChange("size", String(fields.ratio?.default ?? ratios[0]));
         const seconds = Number(config.videoSeconds);
         if (fields.duration && (durations.length ? !durations.includes(config.videoSeconds) : !Number.isFinite(seconds) || seconds < (fields.duration.min ?? 0) || seconds > (fields.duration.max ?? Infinity))) onConfigChange("videoSeconds", String(fields.duration.default ?? durations[0] ?? fields.duration.min ?? 5));
-    }, [config.videoSeconds, config.vquality, contract, onConfigChange]);
+    }, [config.videoSeconds, config.vquality, config.size, contract, onConfigChange]);
     return <ImageSettingsTheme theme={theme}><div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
         {showTitle ? <div className="text-lg font-semibold">视频设置</div> : null}
         {resolutions.length ? <SettingGroup title="清晰度" color={theme.node.muted}><div className="flex flex-wrap gap-2.5">{resolutions.map((value) => <OptionPill key={value} selected={normalized(value) === normalized(config.vquality)} theme={theme} onClick={() => onConfigChange("vquality", value)}>{/k$/i.test(value) ? value.toUpperCase() : `${normalized(value)}p`}</OptionPill>)}</div></SettingGroup> : <div className="text-sm" style={{ color: theme.node.muted }}>清晰度由模型决定</div>}

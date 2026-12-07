@@ -1,3 +1,4 @@
+import { geminiVideoLabels, geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { supportsVideoEditing } from "@/lib/video-editing";
 import { mediaContractError, mediaContractReferences } from "@/lib/media-contract";
 import { openRouterOmniReferences, type ProviderModelMetadata } from "@/lib/openrouter-catalog";
@@ -7,6 +8,8 @@ export type PickerReferences = { hasImageReferences?: boolean; hasVideoReference
 
 // Display names never replace the provider ID used to submit a request.
 export function videoModelDisplayName(id: string) {
+    const gemini = geminiVideoOperation(id);
+    if (gemini) return `Gemini Omni Flash 1.2 · ${geminiVideoLabels[gemini]}`;
     const edit = id.match(/^fal-ai\/kling-video\/o3\/(pro|standard)\/video-to-video\/edit$/);
     if (edit) return `Kling O3 ${edit[1] === "pro" ? "Pro" : "Standard"} · 编辑`;
     const key = modelKey(id.split(/[?#]/)[0]);
@@ -27,6 +30,8 @@ export function videoModelDisplayName(id: string) {
 }
 
 function videoReferenceSupport(id: string, protocol: string, metadata?: ProviderModelMetadata) {
+    const gemini = geminiVideoOperation(id, protocol);
+    if (gemini) return { image: gemini === "reference-to-video", video: true, audio: false, label: geminiVideoLabels[gemini] };
     const contract = metadata?.generation_contract;
     if (contract) {
         const fields = contract.bindings || {};
@@ -53,6 +58,8 @@ function videoReferenceSupport(id: string, protocol: string, metadata?: Provider
 export function videoModelPickerTags(id: string, protocol: string, metadata?: ProviderModelMetadata) {
     const contract = metadata?.generation_contract;
     if (contract && contract.status !== "ready") return [contract.status === "syncing" ? "规范同步中" : "待适配", contract.reason || "暂不可生成"];
+    const gemini = geminiVideoOperation(id, protocol);
+    if (gemini) return [gemini === "upscale" ? "720p–4K" : "360p–4K", gemini === "extend" ? "新增3–10秒" : gemini === "reference-to-video" ? "3–15秒 · 最多10图/3视频" : "原片≤15秒", geminiVideoLabels[gemini]];
     if (supportsVideoEditing(id, protocol)) return [id.includes("/pro/") ? "1080p" : "720p", "原视频 3–15秒", "保留原声", "视频编辑"];
     const summary = videoModelSummary(id, protocol, metadata);
     const referenceLabel = videoReferenceSupport(id, protocol, metadata).label;

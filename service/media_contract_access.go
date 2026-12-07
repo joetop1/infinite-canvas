@@ -15,7 +15,8 @@ import (
 
 // CheckMediaContractAccess checks reachability; it never changes storage or uploads files.
 func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, name string, body []byte) error {
-	if !channel.StrictContracts || !usesMediaContract(channel) {
+	family := IsFalChannel(channel) && GeminiFamilyContractMode(name) != ""
+	if (!channel.StrictContracts && !family) || !usesMediaContract(channel) {
 		return nil
 	}
 	entry := loadMediaContract(channel, name)
@@ -29,8 +30,20 @@ func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, n
 	if IsReplicateChannel(channel) {
 		input, _ = input["input"].(map[string]any)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeout := 30 * time.Second
+	if family {
+		timeout = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if family {
+		if err := ValidateGeminiFamilyInput(name, input); err != nil {
+			return err
+		}
+		if err := entry.Schema.Validate(input); err != nil {
+			return fmt.Errorf("模型参数不符合官方规范：%s", contractValidationMessage(err))
+		}
+	}
 	seen := map[string]bool{}
 	for _, role := range []string{"images", "videos", "audios", "first_frame", "last_frame"} {
 		field, ok := entry.Description.Bindings[role]
@@ -38,12 +51,12 @@ func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, n
 			continue
 		}
 		for _, value := range contractReferences(input[field.Name]) {
-			if strings.HasPrefix(value, "data:") || seen[value] {
+			if strings.HasPrefix(value, "data:") && !family || seen[value] {
 				continue
 			}
 			seen[value] = true
 			u, err := url.Parse(value)
-			if err != nil || u.Scheme != "https" && u.Scheme != "http" {
+			if err != nil || u.Scheme != "https" && u.Scheme != "http" || family && u.User != nil {
 				return fmt.Errorf("%s不是可下载的网络地址，尚未提交模型", mediaRoleLabel(role))
 			}
 			request, err := http.NewRequestWithContext(ctx, http.MethodGet, value, nil)
@@ -63,6 +76,9 @@ func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, n
 				return fmt.Errorf("%s匿名读取失败（HTTP %d），尚未提交模型；请使用上游可读取的存储直链", mediaRoleLabel(role), status)
 			}
 		}
+	}
+	if IsFalChannel(channel) {
+		return ValidateGeminiVideoInputs(ctx, name, input)
 	}
 	return nil
 }

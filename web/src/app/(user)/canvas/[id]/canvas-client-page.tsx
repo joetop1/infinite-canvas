@@ -17,6 +17,7 @@ import { channelProtocolForConfig, defaultConfig, resolveModelForCapability, typ
 import { collectImageStorageKeys, deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, downloadGeneratedImage, resolveImageUrl, uploadImage, uploadRemoteImageToServer, type UploadedImage } from "@/services/image-storage";
 import { readMediaMetadata } from "@/lib/media-metadata";
 import { preferredVideoEditor } from "@/lib/video-editing";
+import { geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
 import { downloadRemoteMedia, readVideoMeta, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
@@ -980,7 +981,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const startVideoEditing = useCallback(async (source: CanvasNodeData, position?: Position) => {
         try {
             const editor = preferredVideoEditor(effectiveConfig);
-            if (!editor) throw new Error("没有可用的视频编辑模型，请在 Fal 渠道添加 Kling O3 Pro / Standard Edit 并开放该模型");
+            if (!editor) throw new Error("没有可用的视频编辑模型，请在Fal渠道添加并开放Kling O3 Edit或Gemini Omni Flash 1.2 Edit");
             if (!source.metadata?.content) throw new Error("请先上传或完成原视频");
             const media = await readMediaMetadata(await resolveMediaUrl(source.metadata.storageKey, source.metadata.content), "video");
             const next = createCanvasNode(CanvasNodeType.Video, position || { x: source.position.x + source.width + 90, y: source.position.y }, {
@@ -3742,7 +3743,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 if (mode === "video") {
                     const videoGenerationConfig = workflowRef ? generationConfig : withCanvasVideoAdvancedConfig(generationConfig, generationContext);
-                    const frameReferencesEnabled = Boolean(workflowRef) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
+                    const frameReferencesEnabled = Boolean(workflowRef) || Boolean(geminiVideoOperation(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig))) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
                     const rawVideoInput = { references: frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? generationContext.referenceImages : [...generationContext.referenceImages, ...[generationContext.firstFrame, generationContext.lastFrame].filter((image): image is ReferenceImage => Boolean(image))], firstFrame: frameReferencesEnabled ? generationContext.firstFrame : null, lastFrame: frameReferencesEnabled ? generationContext.lastFrame : null, videoReferences: generationContext.referenceVideos, audioReferences: generationContext.referenceAudios };
                     const videoInput = workflowRef || draftTaskId ? rawVideoInput : selectVideoReferenceMode(videoGenerationConfig, rawVideoInput, false);
                     const { firstFrame, lastFrame, references: videoReferenceImages } = videoInput;
@@ -4408,7 +4409,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             });
             const prompt = (isPanorama ? savedImageMetadata?.panoramaFinalPrompt || "" : savedImageMetadata?.prompt || (useCurrentImageInputs ? "" : context?.prompt) || "").trim();
             const requestPrompt = isPanorama ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
-            if (!prompt && !retryWorkflowRef && !(node.type === CanvasNodeType.Video && isAutoDLConfig(generationConfig))) {
+            if (!prompt && !retryWorkflowRef && !(node.type === CanvasNodeType.Video && (isAutoDLConfig(generationConfig) || geminiVideoOperation(generationConfig.model, channelProtocolForConfig(generationConfig)) === "upscale"))) {
                 message.warning("找不到提示词，无法重试");
                 return;
             }
@@ -4450,7 +4451,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
                 if (node.type === CanvasNodeType.Video) {
                     const videoGenerationConfig = retryWorkflowRef ? generationConfig : context ? withCanvasVideoAdvancedConfig(generationConfig, context) : generationConfig;
-                    const frameReferencesEnabled = Boolean(retryWorkflowRef) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
+                    const frameReferencesEnabled = Boolean(retryWorkflowRef) || Boolean(geminiVideoOperation(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig))) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
                     const firstFrame = frameReferencesEnabled ? context?.firstFrame || null : null;
                     const lastFrame = frameReferencesEnabled ? context?.lastFrame || null : null;
                     const references = frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? retryImages : [...retryImages, ...[context?.firstFrame, context?.lastFrame].filter((image): image is ReferenceImage => Boolean(image))];

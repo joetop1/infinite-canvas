@@ -244,7 +244,7 @@ func runVideoTaskPoller() {
 	for range videoTaskPollWake {
 		for {
 			current := time.Now()
-			if err := repository.MarkStaleVideoSubmissions(videoTaskTime(current.Add(-3*time.Minute)), videoTaskTime(current)); err != nil {
+			if err := repository.MarkStaleVideoSubmissions(videoTaskTime(current.Add(-videoSubmissionStaleAfter)), videoTaskTime(current)); err != nil {
 				log.Printf("mark stale video submissions failed err=%v", err)
 			}
 			tasks, err := repository.ListDueVideoTasks(200)

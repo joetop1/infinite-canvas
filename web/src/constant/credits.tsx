@@ -1,3 +1,4 @@
+import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 import type { ComponentProps } from "react";
 import { Zap } from "lucide-react";
 
@@ -37,7 +38,8 @@ export const inputImageBillingModel = "xai/grok-imagine-video/v1.5/lite/image-to
 export function requestCreditCost(options: { channelMode: string; modelCosts?: ModelCreditCost[]; model: string; resolution?: string; count?: string | number; seconds?: string | number; inputImageCount?: number }) {
     if (options.channelMode !== "remote") return 0;
     const seconds = Number(options.seconds);
-    const count = options.seconds !== undefined && seconds === -1 ? 15 : Math.max(1, Math.floor(Math.abs(Number(options.seconds ?? options.count)) || 1));
+    const sourceDurationReserve = modelCreditRate(options.modelCosts, options.model, options.resolution)?.billingMode === "fal_actual" && geminiVideoUsesSourceDuration(options.model);
+    const count = sourceDurationReserve ? 15 : options.seconds !== undefined && seconds === -1 ? 15 : Math.max(1, Math.floor(Math.abs(Number(options.seconds ?? options.count)) || 1));
     const rate = modelCreditRate(options.modelCosts, options.model, options.resolution);
     const images = options.model !== inputImageBillingModel || options.seconds === undefined || !Number.isFinite(options.inputImageCount) ? 0 : Math.min(1, Math.max(0, Math.floor(options.inputImageCount!)));
     return Math.round(((rate?.credits ?? 0) * count + (rate?.inputImageCredits ?? 0) * images) * 100) / 100;

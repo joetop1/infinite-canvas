@@ -1,3 +1,4 @@
+import { geminiVideoLabels, geminiVideoOperation } from "@/lib/gemini-omni-video";
 import type { AdminModelCost, AdminPublicModelChannelSettings } from "@/services/api/admin";
 import type { ModelCapability } from "@/stores/use-config-store";
 import { modelMatchesCapability } from "@/stores/use-config-store";
@@ -46,6 +47,8 @@ const typeLabels: Record<string, string> = {
 };
 
 function modelType(id: string, category: ModelCapability, official?: string) {
+    const gemini = geminiVideoOperation(id);
+    if (gemini) return geminiVideoLabels[gemini];
     if (official) return typeLabels[official] || official;
     const suffix = id.split("/").at(-1) || "";
     return typeLabels[suffix] || (suffix === "edit" ? "图像编辑" : modelCategories.find((item) => item.value === category)!.label + "生成");

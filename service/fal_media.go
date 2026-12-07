@@ -16,12 +16,17 @@ import (
 	"github.com/tigerowo/infinite-canvas/model"
 )
 
-// StageFalEditMedia transfers authorized edit and H3 inputs to Fal before inference.
+// StageFalEditMedia transfers authorized edit, H3 and Gemini family inputs to Fal before inference.
 func StageFalEditMedia(ctx context.Context, channel model.ModelChannel, modelName string, siteHosts []string, body []byte) ([]byte, error) {
+	return stageFalEditMedia(ctx, channel, modelName, siteHosts, body, uploadStoredFalMedia)
+}
+
+func stageFalEditMedia(ctx context.Context, channel model.ModelChannel, modelName string, siteHosts []string, body []byte, upload func(context.Context, model.ModelChannel, string) (string, error)) ([]byte, error) {
 	name := strings.SplitN(modelName, "?", 2)[0]
 	edit := name == "fal-ai/kling-video/o3/pro/video-to-video/edit" || name == "fal-ai/kling-video/o3/standard/video-to-video/edit"
 	h3 := name == "minimax/h3-max/reference-to-video"
-	if !IsFalChannel(channel) || (!edit && !h3) {
+	gemini := GeminiFamilyContractMode(name)
+	if !IsFalChannel(channel) || (!edit && !h3 && gemini == "") {
 		return body, nil
 	}
 	var input map[string]json.RawMessage
@@ -55,7 +60,7 @@ func StageFalEditMedia(ctx context.Context, channel model.ModelChannel, modelNam
 		if err != nil || upstream.Scheme != "https" || (upstream.Hostname() != "queue.fal.run" && upstream.Hostname() != "fal.run") {
 			return "", fmt.Errorf("本站素材转存需要 Fal 官方 HTTPS 渠道，请为自定义网关配置可公开访问的存储直链")
 		}
-		return uploadStoredFalMedia(ctx, channel, parts[2])
+		return upload(ctx, channel, parts[2])
 	}
 	fields := []struct {
 		name  string
@@ -66,6 +71,18 @@ func StageFalEditMedia(ctx context.Context, channel model.ModelChannel, modelNam
 			name  string
 			array bool
 		}{{"reference_image_urls", true}, {"reference_video_urls", true}, {"image_url", false}, {"end_image_url", false}}
+	}
+	if gemini != "" {
+		fields = []struct {
+			name  string
+			array bool
+		}{{"video_url", false}}
+		if gemini == "reference-to-video" {
+			fields = []struct {
+				name  string
+				array bool
+			}{{"image_urls", true}, {"reference_video_urls", true}}
+		}
 	}
 	staged := map[string]string{}
 	for _, field := range fields {

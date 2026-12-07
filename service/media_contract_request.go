@@ -31,6 +31,11 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		}
 	}
 	bindings := entry.Description.Bindings
+	if IsFalChannel(channel) {
+		if err := ValidateGeminiFamilyCanonicalInput(name, body); err != nil {
+			return nil, err
+		}
+	}
 	assign := func(role string, value any) error {
 		field, ok := bindings[role]
 		if !ok {
@@ -43,8 +48,12 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		out[field.Name] = converted
 		return nil
 	}
-	if err := assign("prompt", contractText(body["prompt"])); err != nil {
-		return nil, err
+	if _, ok := bindings["prompt"]; ok {
+		if err := assign("prompt", contractText(body["prompt"])); err != nil {
+			return nil, err
+		}
+	} else if GeminiFamilyContractMode(name) != "upscale" {
+		return nil, fmt.Errorf("此模型没有适配提示词参数")
 	}
 	images := contractReferences(body["input_reference[]"])
 	if endpoint == "/images/edits" {
@@ -164,6 +173,11 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 	}
 	if entry.Description.RequiresReference && strings.Contains(name, "reference-to-video") && finalCount == 0 {
 		return nil, fmt.Errorf("实际提交的请求中没有参考素材，尚未调用模型")
+	}
+	if IsFalChannel(channel) {
+		if err := ValidateGeminiFamilyInput(name, out); err != nil {
+			return nil, err
+		}
 	}
 	if err := entry.Schema.Validate(out); err != nil {
 		return nil, fmt.Errorf("模型参数不符合官方规范：%s", contractValidationMessage(err))
