@@ -1,4 +1,5 @@
 import { geminiReferencePrompt, geminiVideoInputError, geminiVideoOperation, geminiVideoRatio, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+import { isSeedAudioVideoTranslation, seedAudioTranslationInputError, seedAudioTranslationRequest } from "@/lib/seed-audio-video-translation";
 import { supportsVideoEditing, videoEditingInputError, videoEditingPrompt } from "@/lib/video-editing";
 import { mediaContractReferenceError } from "@/lib/media-contract";
 import { channelModelIdError } from "@/lib/model-channel";
@@ -130,9 +131,10 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     const model = config.model || config.videoModel;
     const gemini = geminiVideoOperation(model, videoChannelProtocol(config, model));
     if (gemini && gemini !== "edit" && config.videoEditing) config = { ...config, videoEditing: false };
-    const upscale = gemini === "upscale";
-    if (upscale) prompt = "";
-    const systemPrompt = upscale ? "" : (config.systemPrompts.video || config.systemPrompt).trim();
+    const videoTranslation = isSeedAudioVideoTranslation(model, videoChannelProtocol(config, model));
+    const promptless = gemini === "upscale" || videoTranslation;
+    if (promptless) prompt = "";
+    const systemPrompt = promptless ? "" : (config.systemPrompts.video || config.systemPrompt).trim();
     const key = modelKey(model);
     const flash = SEEDANCE_25_FLASH.test(key);
     let createOptions = normalizeVideoTaskCreateOptions(options);
@@ -144,17 +146,32 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         : undefined;
     if (draftBody) await createOptions.onRequest?.(JSON.stringify(draftBody));
     const translation = await findParameterTranslation({...config,model});
-    if (translation && geminiVideoOperation(model, videoChannelProtocol(config, model))) throw new VideoRequestError("此Gemini端点使用已审核的官方适配，请移除此模型的自定义参数转译后重试");
+    if (videoTranslation && (translation || createOptions.draftTaskId)) throw new VideoRequestError("视频翻译使用原视频及目标语言，请关闭自定义参数转译并从原片发起任务");
+    if (translation && gemini) throw new VideoRequestError("此Gemini端点使用已审核的官方适配，请移除此模型的自定义参数转译后重试");
     const modelError = channelModelIdError(videoChannelProtocol(config, model), model);
     if (!translation && modelError) throw new VideoRequestError(modelError);
-    if (config.videoEditing && !supportsVideoEditing(model, videoChannelProtocol(config, model))) throw new VideoRequestError("此模型未适配视频编辑，请选择编辑列表中的模型");
+    if (config.videoEditing && !videoTranslation && !supportsVideoEditing(model, videoChannelProtocol(config, model))) throw new VideoRequestError("此模型未适配视频编辑，请选择编辑列表中的模型");
     const selected = draftBody ? normalizeVideoReferenceInput([]) : selectVideoReferenceMode(config, normalizeVideoReferenceInput(references), false);
+    if (videoTranslation) {
+        const error = seedAudioTranslationInputError(config.videoTargetLanguage, selected);
+        if (error) throw new VideoRequestError(error);
+    }
     const [videos, audios] = await Promise.all([
-        Promise.all(selected.videoReferences.map(async (reference) => ({ ...reference, ...await readMediaMetadata(await resolveMediaUrl(reference.storageKey, reference.url), "video") }))),
+        Promise.all(selected.videoReferences.map(async (reference) => {
+            const url = await resolveMediaUrl(reference.storageKey, reference.url);
+            const metadata = await readMediaMetadata(url, "video").catch((error: unknown) => {
+                if (!videoTranslation || !usesAccountProxy(config)) throw error;
+                return {}; // The proxy still verifies the source file before charging.
+            });
+            return { ...reference, ...metadata };
+        })),
         Promise.all(selected.audioReferences.map(async (reference) => ({ ...reference, ...await readMediaMetadata(await resolveMediaUrl(reference.storageKey, reference.url), "audio") }))),
     ]);
     const input = draftBody ? selected : selectVideoReferenceMode(config, { ...selected, videoReferences: videos, audioReferences: audios });
-    if (gemini) {
+    if (videoTranslation) {
+        const error = seedAudioTranslationInputError(config.videoTargetLanguage, input);
+        if (error) throw new VideoRequestError(error);
+    } else if (gemini) {
         const finalPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
         const error = geminiVideoInputError(gemini, config, input, gemini === "reference-to-video" ? geminiReferencePrompt(finalPrompt) : finalPrompt);
         if (error) throw new VideoRequestError(error);
@@ -536,6 +553,13 @@ async function create88APIVideoRequestBody(config: AiConfig, model: string, prom
 }
 
 async function createVideoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+    if (isSeedAudioVideoTranslation(model, videoChannelProtocol(config, model))) {
+        const source = input.videoReferences[0];
+        const url = usesAccountProxy(config)
+            ? await (await import("./direct-ai")).autoDLReferenceURL(source, "视频翻译原片", true)
+            : await resolveMediaUrl(source.storageKey, source.url);
+        return seedAudioTranslationRequest(url, config.videoTargetLanguage);
+    }
     const gemini = geminiVideoOperation(model, videoChannelProtocol(config, model));
     if (gemini) {
         const { autoDLReferenceURL } = await import("./direct-ai");

@@ -77,6 +77,7 @@ export function applyOfficialPrices(current: AdminModelCost[], rows: OfficialPri
     }
     const replacements = rows.filter((row) => selectedKeys.has(priceRowKey(row)) && row.canApply && row.usd !== undefined && Number.isFinite(row.usd) && row.usd >= 0 && (row.inputImageUsd === undefined || (Number.isFinite(row.inputImageUsd) && row.inputImageUsd >= 0)) && (row.inputTokenUsdPerMillion === undefined || (Number.isFinite(row.inputTokenUsdPerMillion) && row.inputTokenUsdPerMillion >= 0)));
     const actualModels = new Set(replacements.filter((row) => row.billingMode === "fal_actual").map((row) => row.model));
+    const sourceVideoModels = new Set(replacements.filter((row) => row.billingRule === "fal_actual_source_video").map((row) => row.model));
     for (const row of replacements) {
         const rule = modelBillingRule(current, row.model);
         if (row.billingMode === "fal_actual" && priceCredits(row.usd!, multiplier) <= 0) throw new Error(`模型 ${row.model}（${row.resolution || "默认分辨率"}）的预扣秒价换算后为 0，请提高售价倍率后重试`);
@@ -88,10 +89,16 @@ export function applyOfficialPrices(current: AdminModelCost[], rows: OfficialPri
     for (const rate of current) if (replacedModels.has(rate.model) && rate.billingMode === "fal_actual") actual.set(rate.model, { billingMode: rate.billingMode, billingMultiplier: rate.billingMultiplier, inputTokenCreditsPerMillion: rate.inputTokenCreditsPerMillion });
     for (const row of replacements) if (row.billingMode === "fal_actual") actual.set(row.model, { billingMode: "fal_actual", billingMultiplier: multiplier, ...(row.inputTokenUsdPerMillion === undefined ? {} : { inputTokenCreditsPerMillion: priceCredits(row.inputTokenUsdPerMillion, multiplier) }) });
     const keys = new Set(replacements.map(priceRowKey));
-    const next = [...current.filter((row) => !keys.has(priceRowKey(row)) && !(actualModels.has(row.model) && row.credits <= 0)), ...replacements.map((row) => ({ model: row.model, resolution: row.resolution, credits: priceCredits(row.usd!, multiplier), ...(row.inputImageUsd === undefined ? {} : { inputImageCredits: priceCredits(row.inputImageUsd, multiplier) }) }))];
+    const next = [...current.filter((row) => !keys.has(priceRowKey(row)) && !(actualModels.has(row.model) && !sourceVideoModels.has(row.model) && row.credits <= 0)), ...replacements.map((row) => ({ model: row.model, resolution: row.resolution, credits: priceCredits(row.usd!, multiplier), ...(row.inputImageUsd === undefined ? {} : { inputImageCredits: priceCredits(row.inputImageUsd, multiplier) }) }))];
     return next.map((rate) => {
         const rule = modelBillingRule(current, rate.model);
         const synced = actual.has(rate.model) ? { ...rate, ...actual.get(rate.model) } : rate;
+        if (sourceVideoModels.has(rate.model)) {
+            const next: AdminModelCost = { ...synced, billingRule: "fal_actual_source_video" };
+            delete next.inputImageCredits;
+            delete next.inputTokenCreditsPerMillion;
+            return next;
+        }
         return rule ? { ...synced, billingRule: rule } : synced;
     });
 }

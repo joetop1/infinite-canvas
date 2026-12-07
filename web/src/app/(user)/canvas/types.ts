@@ -108,6 +108,7 @@ export type CanvasNodeMetadata = {
     videoTaskVideoId?: string;
     videoEditing?: boolean;
     videoKeepAudio?: boolean;
+    videoTargetLanguage?: string;
     videoReferenceMode?: "omni" | "frames";
     videoTaskTranslation?: import("@/services/api/video").VideoResponse["translationSnapshot"];
     firstFrameNodeId?: string;

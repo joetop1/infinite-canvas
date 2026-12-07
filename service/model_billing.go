@@ -56,12 +56,15 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 		return fail("计费规则需要明确的模型名称")
 	}
 	switch rule {
-	case model.BillingRulePerRequest, model.BillingRulePerImage, model.BillingRulePerSecond, model.BillingRulePerSecondByResolution, model.BillingRulePerSecondPlusInputImage, model.BillingRuleFalActual:
+	case model.BillingRulePerRequest, model.BillingRulePerImage, model.BillingRulePerSecond, model.BillingRulePerSecondByResolution, model.BillingRulePerSecondPlusInputImage, model.BillingRuleFalActual, model.BillingRuleFalActualSourceVideo:
 	default:
 		return fail("不支持此计费规则")
 	}
-	if rule == model.BillingRuleFalActual && strings.ContainsAny(name, "?#") {
+	if isFalActualBillingRule(rule) && strings.ContainsAny(name, "?#") {
 		return fail("官方账单计费需要不带查询参数的完整模型端点")
+	}
+	if rule == model.BillingRuleFalActualSourceVideo && !IsSeedAudioVideoTranslation(name) {
+		return fail("该端点尚未适配按源视频时长预扣")
 	}
 	hasTiers := modelHasResolutionPrices(costs, name)
 	active, seen := 0, map[string]bool{}
@@ -75,9 +78,12 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits < 0 || math.IsNaN(price.InputImageCredits) || math.IsInf(price.InputImageCredits, 0) || price.InputImageCredits < 0 {
 			return fail("价格必须为有限的非负数")
 		}
-		if rule == model.BillingRuleFalActual {
+		if isFalActualBillingRule(rule) {
 			if price.BillingMode != model.BillingRuleFalActual || !validPricingMultiplier(price.BillingMultiplier) || math.IsNaN(price.InputTokenCreditsPerMillion) || math.IsInf(price.InputTokenCreditsPerMillion, 0) || price.InputTokenCreditsPerMillion < 0 {
 				return fail("官方账单规则需要 fal_actual 账单模式和有效售价倍率")
+			}
+			if rule == model.BillingRuleFalActualSourceVideo && price.InputTokenCreditsPerMillion != 0 {
+				return fail("按源视频时长预扣不使用 Token 参考价")
 			}
 		} else if price.BillingMode != "" || price.BillingMultiplier != 0 || price.InputTokenCreditsPerMillion != 0 {
 			return fail("切换固定计费规则时请清除官方账单模式、倍率和 Token 参考价")
@@ -89,6 +95,9 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 		used := true
 		switch rule {
 		case model.BillingRulePerRequest, model.BillingRulePerSecond:
+			used = resolution == ""
+		case model.BillingRuleFalActualSourceVideo:
+			resolution = strings.TrimSpace(price.Resolution)
 			used = resolution == ""
 		case model.BillingRulePerSecondByResolution:
 			used = resolution != ""
@@ -116,10 +125,14 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 	if active == 0 {
 		return fail("此计费规则没有可用价格档，请设置默认价或对应分辨率价格")
 	}
-	if rule == model.BillingRuleFalActual {
+	if isFalActualBillingRule(rule) {
 		if _, err := actualVideoBillingMultiplier(costs, name); err != nil {
 			return fail(err.Error())
 		}
 	}
 	return nil
+}
+
+func isFalActualBillingRule(rule string) bool {
+	return rule == model.BillingRuleFalActual || rule == model.BillingRuleFalActualSourceVideo
 }

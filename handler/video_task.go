@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,6 +93,11 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		failAIChannelSelect(w, err, "AI 接口请求失败")
 		return
 	}
+	seedTranslation := service.IsSeedAudioVideoTranslation(parseDirectModelSpec(modelName).ModelPath)
+	if seedTranslation && (!service.IsSeedAudioVideoTranslation(modelName) || !service.IsFalChannel(channel) || strings.TrimSpace(channel.ParameterTranslation) != "") {
+		Fail(w, "请使用已适配的 Fal 官方视频翻译端点，移除模型参数覆写和自定义参数转译")
+		return
+	}
 	credits := 0.0
 	if service.IsFalChannel(channel) && service.GeminiFamilyContractMode(modelName) != "" && strings.TrimSpace(channel.ParameterTranslation) != "" {
 		Fail(w, "此 Gemini 端点不支持自定义参数转译，请使用已适配的 Fal 素材输入")
@@ -135,7 +141,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestURL := service.BuildModelChannelURL(channel, upstreamPath)
-	if userChannelID == "" {
+	if userChannelID == "" && !seedTranslation {
 		billingQuote, err = service.PrepareVideoBilling(r.Context(), channel, modelName, billingResolution, billingSeconds, body)
 		if err != nil {
 			FailError(w, err)
@@ -155,11 +161,32 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		clientTaskID = "client_video_task_" + uuid.NewString()
 	}
 	seconds, size := readVideoRequestOptions(body, contentType)
+	var source *service.SeedAudioTranslationSource
+	var preflight func(context.Context) (service.VideoGenerationPreflight, error)
+	if seedTranslation {
+		defer func() {
+			if source != nil {
+				source.Close()
+			}
+		}()
+		preflight = func(ctx context.Context) (prepared service.VideoGenerationPreflight, err error) {
+			source, err = service.PrepareSeedAudioTranslationSource(ctx, channel, body)
+			if err != nil {
+				return prepared, err
+			}
+			prepared.Seconds = strconv.FormatFloat(source.Seconds, 'f', -1, 64)
+			if userChannelID == "" {
+				prepared.VideoBillingQuote, err = service.PrepareSourceVideoBilling(ctx, channel, modelName, source.Seconds)
+				logContext.Credits = prepared.Credits
+			}
+			return prepared, err
+		}
+	}
 	task, created, err := service.SubmitVideoGeneration(r.Context(), service.VideoGenerationInput{
 		UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username), Model: modelName,
 		ChannelID: channel.ID, UserChannelID: userChannelID, ChannelName: channel.Name,
 		Source: readVideoTaskSource(r), SourceID: readVideoTaskSourceID(r), ClientTaskID: clientTaskID,
-		Fingerprint: hex.EncodeToString(fingerprint[:]), Seconds: seconds, Size: size,
+		Fingerprint: hex.EncodeToString(fingerprint[:]), Seconds: seconds, Size: size, Preflight: preflight,
 		RequestBody: logContext.RequestBody, BillingPath: upstreamPath, Credits: credits,
 		BillingRule: billingQuote.BillingRule, BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
 	}, func(ctx context.Context) (service.VideoSubmission, error) {
@@ -169,7 +196,13 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 				siteHosts = append(siteHosts, origin.Host)
 			}
 		}
-		stagedBody, err := service.StageFalEditMedia(ctx, channel, modelName, siteHosts, body)
+		var stagedBody []byte
+		var err error
+		if source != nil {
+			stagedBody, err = source.Stage(ctx, channel)
+		} else {
+			stagedBody, err = service.StageFalEditMedia(ctx, channel, modelName, siteHosts, body)
+		}
 		if err != nil {
 			saveAIProxyLog(logContext, 0, "", err.Error())
 			return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil
@@ -227,6 +260,8 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		log.Printf("submit video task failed: model=%s err=%v", modelName, err)
 		if errors.Is(err, service.ErrVideoTaskKeyConflict) || strings.Contains(err.Error(), "算力点不足") {
 			Fail(w, err.Error())
+		} else if seedTranslation {
+			FailError(w, err)
 		} else {
 			Fail(w, "AI 接口请求失败")
 		}

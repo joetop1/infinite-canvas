@@ -14,6 +14,12 @@ import (
 
 // PrepareMediaContractInput maps canvas inputs to the validated provider contract.
 func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string, body map[string]any, options map[string]any) (map[string]any, error) {
+	if IsFalChannel(channel) && IsSeedAudioVideoTranslation(mediaContractModelID(channel, name)) {
+		if !IsSeedAudioVideoTranslation(name) || len(options) != 0 || endpoint != "/videos" {
+			return nil, fmt.Errorf("请使用视频翻译端点并移除模型名中的参数覆写")
+		}
+		return prepareSeedAudioTranslationInput(channel, body)
+	}
 	nanoEdit := IsFalNanoBanana21Edit(channel, name)
 	if !channel.StrictContracts && !nanoEdit {
 		return nil, fmt.Errorf("此渠道尚未启用统一模型适配")

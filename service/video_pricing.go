@@ -18,6 +18,12 @@ func supportsActualVideoBilling(name string) bool {
 	return name == geminiActualVideoModel || GeminiFamilyContractMode(name) != "" && !strings.ContainsAny(name, "?#")
 }
 
+func configuredActualVideoBilling(costs []model.ModelCost, name string) bool {
+	rule := modelBillingRule(costs, name)
+	return supportsActualVideoBilling(name) || rule == model.BillingRuleFalActual ||
+		rule == model.BillingRuleFalActualSourceVideo && IsSeedAudioVideoTranslation(name)
+}
+
 type VideoBillingQuote struct {
 	Credits                                             float64
 	BillingRule, BillingMode, BillingChannelFingerprint string
@@ -30,7 +36,7 @@ func actualVideoBillingMultiplier(costs []model.ModelCost, name string) (float64
 		if price.Model != name || price.BillingMode == "" {
 			continue
 		}
-		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(name) && modelBillingRule(costs, name) != model.BillingRuleFalActual || !validPricingMultiplier(price.BillingMultiplier) {
+		if price.BillingMode != "fal_actual" || !configuredActualVideoBilling(costs, name) || !validPricingMultiplier(price.BillingMultiplier) {
 			return 0, fmt.Errorf("此模型的官方账单计费配置无效，请重新同步价格")
 		}
 		if multiplier != 0 && multiplier != price.BillingMultiplier {
@@ -47,11 +53,12 @@ func validateActualVideoModelCosts(costs []model.ModelCost) error {
 		if price.BillingMode == "" {
 			continue
 		}
-		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(price.Model) && modelBillingRule(costs, price.Model) != model.BillingRuleFalActual || !validPricingMultiplier(price.BillingMultiplier) {
+		if price.BillingMode != "fal_actual" || !configuredActualVideoBilling(costs, price.Model) || !validPricingMultiplier(price.BillingMultiplier) {
 			return safeMessageError{message: "官方账单计费的模型或倍率无效，请重新同步价格"}
 		}
 		inactiveDefault := price.BillingRule == model.BillingRuleFalActual && !supportsActualVideoBilling(price.Model) && price.Resolution == "" && modelHasResolutionPrices(costs, price.Model)
-		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits < 0 || price.Credits == 0 && !inactiveDefault {
+		inactiveTier := price.BillingRule == model.BillingRuleFalActualSourceVideo && strings.TrimSpace(price.Resolution) != ""
+		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits < 0 || price.Credits == 0 && !inactiveDefault && !inactiveTier {
 			resolution := price.Resolution
 			if resolution == "" {
 				resolution = "默认价"
@@ -83,8 +90,57 @@ func PrepareVideoBilling(ctx context.Context, channel model.ModelChannel, name, 
 	return quote, nil
 }
 
+// PrepareSourceVideoBilling receives the duration of the verified source file.
+// User-supplied duration fields and output options never enter this calculation.
+func PrepareSourceVideoBilling(ctx context.Context, channel model.ModelChannel, name string, verifiedSourceSeconds float64) (VideoBillingQuote, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return VideoBillingQuote{}, err
+	}
+	quote, err := sourceVideoBillingQuote(normalizePublicSetting(settings.Public).ModelChannel.ModelCosts, channel, name, verifiedSourceSeconds)
+	if err != nil {
+		return VideoBillingQuote{}, err
+	}
+	if err := EnsureFalBillingAccess(ctx, channel); err != nil {
+		return VideoBillingQuote{}, err
+	}
+	return quote, nil
+}
+
+func sourceVideoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name string, verifiedSourceSeconds float64) (VideoBillingQuote, error) {
+	if !IsSeedAudioVideoTranslation(name) || !officialFalBillingChannel(channel) || strings.TrimSpace(channel.ParameterTranslation) != "" {
+		return VideoBillingQuote{}, safeMessageError{message: "按源视频时长预扣仅支持已适配的 Fal 官方端点"}
+	}
+	if modelBillingRule(costs, name) != model.BillingRuleFalActualSourceVideo {
+		return VideoBillingQuote{}, safeMessageError{message: "请先为此模型选择「源视频时长预扣 · 官方账单」并保存价格"}
+	}
+	if err := validateModelBillingRule(costs, name); err != nil {
+		return VideoBillingQuote{}, err
+	}
+	if math.IsNaN(verifiedSourceSeconds) || math.IsInf(verifiedSourceSeconds, 0) || verifiedSourceSeconds <= 0 {
+		return VideoBillingQuote{}, safeMessageError{message: "无法核对源视频的时长，尚未调用模型"}
+	}
+	for _, price := range costs {
+		if price.Model != name || strings.TrimSpace(price.Resolution) != "" {
+			continue
+		}
+		credits := normalizeCredits(price.Credits * verifiedSourceSeconds)
+		if credits <= 0 || math.IsInf(credits, 0) {
+			break
+		}
+		return VideoBillingQuote{
+			Credits: credits, BillingRule: model.BillingRuleFalActualSourceVideo, BillingMode: model.BillingRuleFalActual,
+			BillingMultiplier: price.BillingMultiplier, BillingChannelFingerprint: FalBillingChannelFingerprint(channel, name),
+		}, nil
+	}
+	return VideoBillingQuote{}, safeMessageError{message: "源视频预扣费用无法换算，请核对单价"}
+}
+
 func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (result VideoBillingQuote, resultErr error) {
 	rule := modelBillingRule(costs, name)
+	if IsSeedAudioVideoTranslation(name) || rule == model.BillingRuleFalActualSourceVideo {
+		return VideoBillingQuote{}, safeMessageError{message: "请使用已适配的源视频时长核验及官方账单计费流程"}
+	}
 	if rule != "" {
 		defer func() {
 			if resultErr != nil {
@@ -181,8 +237,11 @@ func VideoModelCost(channel model.ModelChannel, name, resolution string, seconds
 }
 
 func videoModelCost(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (float64, error) {
+	if IsSeedAudioVideoTranslation(name) {
+		return 0, safeMessageError{message: "此模型需要使用已适配的源视频时长核验及官方账单计费流程"}
+	}
 	if rule := modelBillingRule(costs, name); rule != "" {
-		if rule == model.BillingRuleFalActual {
+		if isFalActualBillingRule(rule) {
 			return 0, safeMessageError{message: "该模型需要官方账单计费，请使用已适配的 Fal 渠道"}
 		}
 		quote, err := videoBillingQuote(costs, channel, name, resolution, seconds, prepared)

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { seedAudioVideoTranslationModel } from "@/lib/seed-audio-video-translation";
 import type { AdminModelCost, OfficialPriceRow } from "@/services/api/admin";
-import { activePriceRow, changeModelBillingRule, modelPricingError, normalizeModelCosts, officialPriceRuleError, priceUnit, usesPriceTiers } from "./pricing-rules";
+import { activePriceRow, billingRuleOptionsForModel, changeModelBillingRule, modelPricingError, normalizeModelCosts, officialPriceRuleError, priceUnit, usesPriceTiers } from "./pricing-rules";
 import { applyOfficialPrices, priceRowKey } from "./official-price-sync";
 
 const second: OfficialPriceRow = { model: "model", resolution: "", unit: "seconds", usd: .1, canApply: true, source: "https://fal.ai/models/model" };
@@ -128,4 +129,46 @@ test("all five reviewed Gemini endpoints retain their positive-default fallback 
         assert.equal(modelPricingError([{ ...base, credits: 2 }, tier]), "", operation);
         assert.equal(modelPricingError([tier]), "", operation);
     }
+});
+
+test("source video pricing sync converts the default price and preserves other prices", () => {
+    const model = seedAudioVideoTranslationModel;
+    const row: OfficialPriceRow = { ...second, model, usd: 0.015, billingMode: "fal_actual", billingRule: "fal_actual_source_video" };
+    const dormantTier = { model, resolution: "720", credits: 32, inputImageCredits: 12 };
+    const unchanged: AdminModelCost = { model: "other", credits: 20, billingRule: "per_second" };
+    const current: AdminModelCost[] = [dormantTier, unchanged];
+    assert.equal(officialPriceRuleError(current, row), "");
+    const next = applyOfficialPrices(current, [row], 1.5, [priceRowKey(row)]);
+    const actual = { billingRule: "fal_actual_source_video", billingMode: "fal_actual", billingMultiplier: 1.5 };
+    assert.deepEqual(next, [
+        { model, resolution: "720", credits: 32, ...actual },
+        unchanged,
+        { model, resolution: "", credits: 2.25, ...actual },
+    ]);
+    assert.deepEqual(normalizeModelCosts(JSON.parse(JSON.stringify(next))), [
+        next[0], { ...unchanged, resolution: "" }, next[2],
+    ]);
+    assert.equal(modelPricingError(next), "");
+    assert.equal(usesPriceTiers("fal_actual_source_video", true), false);
+    assert.equal(activePriceRow(next, model, "720"), false);
+    assert.equal(activePriceRow(next, model), true);
+    assert.equal(priceUnit("fal_actual_source_video"), "点 / 源视频秒");
+    assert.equal(billingRuleOptionsForModel(model).find((option) => option.value === row.billingRule)?.disabled, false);
+    assert.equal(billingRuleOptionsForModel("other").find((option) => option.value === row.billingRule)?.disabled, true);
+    assert.deepEqual(changeModelBillingRule(next, model, "").at(-1), { model, resolution: "", credits: 2.25, billingRule: undefined });
+});
+
+test("source video fallback rejects incompatible rules, tiers and extra costs", () => {
+    const model = seedAudioVideoTranslationModel;
+    const row: OfficialPriceRow = { ...second, model, usd: 0.015, billingMode: "fal_actual", billingRule: "fal_actual_source_video" };
+    const current: AdminModelCost[] = [{ model, credits: 2, billingRule: "fal_actual", billingMode: "fal_actual", billingMultiplier: 2 }];
+    assert.match(officialPriceRuleError(current, row), /源视频时长/);
+    assert.throws(() => applyOfficialPrices(current, [row], 1.5, [priceRowKey(row)]), /源视频时长/);
+    assert.match(officialPriceRuleError([], { ...row, resolution: "720" }), /源视频时长/);
+    assert.match(officialPriceRuleError([], { ...row, inputTokenUsdPerMillion: 1 }), /源视频时长/);
+    const valid = applyOfficialPrices([], [row], 1.5, [priceRowKey(row)]);
+    assert.match(officialPriceRuleError(valid, { ...row, billingRule: undefined }), /模板不匹配/);
+    assert.match(modelPricingError([{ ...valid[0], inputTokenCreditsPerMillion: 1 }]), /输入 Token/);
+    assert.match(modelPricingError([{ ...valid[0], credits: 0 }]), /大于0/);
+    assert.match(modelPricingError([{ ...valid[0], model: "unreviewed" }]), /尚未适配/);
 });

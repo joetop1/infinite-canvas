@@ -1,4 +1,5 @@
 import type { ChatCompletionMessage } from "@/services/api/image";
+import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import type { ReferenceImage } from "@/types/image";
@@ -38,7 +39,8 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const sourceNode = nodes.find((node) => node.id === nodeId);
     const useConnectedImages = sourceNode?.type === CanvasNodeType.Config && (sourceNode.metadata?.generationMode ?? "image") === "image";
     const videoOptionsNode = useConnectedImages ? undefined : sourceNode;
-    if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
+    const videoTranslation = !sourceNode?.metadata?.workflowRef && isSeedAudioVideoTranslation(sourceNode?.metadata?.model || "");
+    if (!videoTranslation && sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         const useReferenceOrder = connections.some((connection) => connection.toNodeId === nodeId && connection.referenceOrder !== undefined);
         return buildComposerGenerationContext(inputs, prompt, videoOptionsNode, useConnectedImages, useReferenceOrder);
     }

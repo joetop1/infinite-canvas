@@ -2,6 +2,7 @@
 
 import { geminiVideoHint, geminiVideoOperation, geminiVideoRatio, geminiVideoResolutions, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 
+import { isSeedAudioTranslationVideo, isSeedAudioVideoTranslation, seedAudioTranslationHint, seedAudioTranslationInputError, seedAudioTranslationLanguages, seedAudioTranslationMaxBytes, supportsSeedAudioTargetLanguage } from "@/lib/seed-audio-video-translation";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import axios from "axios";
 
@@ -23,6 +24,7 @@ import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoSettingsPanel, isKIEKlingV3Config, kieKlingOmniVariant, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoResolutionOptions, videoSizeForResolution, videoSizeOptions } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { readMediaMetadata } from "@/lib/media-metadata";
 import { isMiniMaxH3Config } from "@/lib/minimax-video";
 import { ARK_SEEDANCE_REFERENCE_LIMITS, boolConfig, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
 import { omniReferenceLimits, selectVideoReferenceMode } from "@/lib/video-reference-mode";
@@ -107,7 +109,7 @@ type GenerationLog = {
     lastPolledAt?: number;
 };
 
-type GenerationLogConfig = Pick<AiConfig, "channelMode" | "activeChannelId" | "videoChannelId" | "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoMode" | "videoReferenceMode" | "videoNegativePrompt" | "videoMultiShot" | "videoShotType" | "videoMultiPrompt" | "videoElementList" | "videoGenerateAudio" | "videoWatermark" | "videoCharacterOrientation">;
+type GenerationLogConfig = Pick<AiConfig, "channelMode" | "activeChannelId" | "videoChannelId" | "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoMode" | "videoReferenceMode" | "videoTargetLanguage" | "videoNegativePrompt" | "videoMultiShot" | "videoShotType" | "videoMultiPrompt" | "videoElementList" | "videoGenerateAudio" | "videoWatermark" | "videoCharacterOrientation">;
 
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 type WorkbenchLayout = "side" | "bottom";
@@ -172,14 +174,27 @@ export default function VideoPage() {
     const workflowSubmissionRef = useRef(0);
 
     const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const videoTranslation = !videoConfig.videoWorkflowRef && isSeedAudioVideoTranslation(model, videoChannelProtocol(videoConfig, model));
     const gemini = videoConfig.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...videoConfig, model, videoModel: model }));
     const magi2 = !videoConfig.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(videoConfig, model) === "apimart";
-    const referenceLimits = gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
+    const referenceLimits = videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
         : !videoConfig.videoWorkflowRef && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
     const autodl = !videoConfig.videoWorkflowRef && isAutoDLConfig(videoConfig, model);
     const { data: autodlWorkflow, error: autodlError } = useAutoDLWorkflow(videoConfig, model);
     const autodlCapabilities = getAutoDLCapabilities(autodlWorkflow);
-    const canGenerate = gemini === "upscale" ? videoReferences.length === 1 : Boolean(prompt.trim() || videoConfig.videoWorkflowRef) || (autodl && autodlCapabilities?.promptRequired === false);
+    const canGenerate = videoTranslation ? videoReferences.length === 1 && supportsSeedAudioTargetLanguage(videoConfig.videoTargetLanguage) : gemini === "upscale" ? videoReferences.length === 1 : Boolean(prompt.trim() || videoConfig.videoWorkflowRef) || (autodl && autodlCapabilities?.promptRequired === false);
+    const translationSource = videoTranslation && videoReferences.length === 1 ? videoReferences[0] : undefined;
+    useEffect(() => {
+        if (!translationSource || translationSource.durationMs) return;
+        let active = true;
+        void resolveMediaUrl(translationSource.storageKey, translationSource.url)
+            .then((url) => readMediaMetadata(url, "video"))
+            .then((metadata) => {
+                if (active) setVideoReferences((references) => references.map((item) => item.id === translationSource.id ? { ...item, ...metadata } : item));
+            })
+            .catch(() => { /* The account proxy will check the clip before charging. */ });
+        return () => { active = false; };
+    }, [translationSource]);
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const klingWorkbench = videoConfig.videoWorkflowRef ? null : resolveKlingWorkbenchConfig(videoConfig, model);
     const klingWorkbenchVariant = klingWorkbench?.variant || "";
@@ -392,11 +407,11 @@ export default function VideoPage() {
 
     const addReferences = async (files?: FileList | null) => {
         const selectedFiles = Array.from(files || []);
-        const unsupported = gemini ? selectedFiles.filter((file) => !file.type.startsWith("video/") && !(gemini === "reference-to-video" && file.type.startsWith("image/"))) : isKlingWorkbench ? selectedFiles.filter((file) => (!file.type.startsWith("image/") || referenceImageLimit === 0) && (!file.type.startsWith("video/") || !klingAcceptsVideoReferences)) : selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/") && !isSupportedAudioFile(file));
-        if (unsupported.length) message.warning(isKlingWorkbench ? `当前 Kling 模型仅支持${klingAcceptsVideoReferences ? "参考图和参考视频" : "参考图"}` : "已忽略不支持的参考素材，请使用图片、mp4/mov 视频或 mp3/wav 音频");
+        const unsupported = videoTranslation ? selectedFiles.filter((file) => !isSeedAudioTranslationVideo(file)) : gemini ? selectedFiles.filter((file) => !file.type.startsWith("video/") && !(gemini === "reference-to-video" && file.type.startsWith("image/"))) : isKlingWorkbench ? selectedFiles.filter((file) => (!file.type.startsWith("image/") || referenceImageLimit === 0) && (!file.type.startsWith("video/") || !klingAcceptsVideoReferences)) : selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/") && !isSupportedAudioFile(file));
+        if (unsupported.length) message.warning(videoTranslation ? "视频翻译仅接受 MP4 或 MOV 原视频" : isKlingWorkbench ? `当前 Kling 模型仅支持${klingAcceptsVideoReferences ? "参考图和参考视频" : "参考图"}` : "已忽略不支持的参考素材，请使用图片、mp4/mov 视频或 mp3/wav 音频");
         const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/") && file.size <= SEEDANCE_REFERENCE_LIMITS.imageMaxBytes).slice(0, Math.max(0, referenceImageLimit - references.length));
-        const videoFiles = isKlingWorkbench && !klingAcceptsVideoReferences ? [] : selectedFiles.filter((file) => file.type.startsWith("video/") && file.size <= referenceLimits.videoMaxBytes).slice(0, Math.max(0, videoReferenceLimit - videoReferences.length));
-        const audioFiles = isKlingWorkbench || gemini ? [] : selectedFiles.filter((file) => isSupportedAudioFile(file) && file.size <= SEEDANCE_REFERENCE_LIMITS.audioMaxBytes).slice(0, referenceLimits.audios - audioReferences.length);
+        const videoFiles = isKlingWorkbench && !klingAcceptsVideoReferences ? [] : selectedFiles.filter((file) => (videoTranslation ? isSeedAudioTranslationVideo(file) : file.type.startsWith("video/")) && file.size <= referenceLimits.videoMaxBytes).slice(0, Math.max(0, videoReferenceLimit - videoReferences.length));
+        const audioFiles = isKlingWorkbench || gemini || videoTranslation ? [] : selectedFiles.filter((file) => isSupportedAudioFile(file) && file.size <= SEEDANCE_REFERENCE_LIMITS.audioMaxBytes).slice(0, referenceLimits.audios - audioReferences.length);
         if (selectedFiles.some((file) => file.type.startsWith("image/") && file.size > SEEDANCE_REFERENCE_LIMITS.imageMaxBytes)) message.warning("已忽略超过 30MB 的参考图");
         if (selectedFiles.some((file) => file.type.startsWith("video/") && file.size > referenceLimits.videoMaxBytes)) message.warning(`已忽略超过 ${referenceLimits.videoMaxBytes / 1024 / 1024}MB 的参考视频`);
         if (selectedFiles.some((file) => isSupportedAudioFile(file) && file.size > SEEDANCE_REFERENCE_LIMITS.audioMaxBytes)) message.warning("已忽略超过 15MB 的参考音频");
@@ -645,14 +660,16 @@ export default function VideoPage() {
             message.error(error instanceof Error ? error.message : "参考素材配置无效");
             return null;
         }
-        const gemini = geminiVideoOperation(modelValue, videoChannelProtocol(configValue, modelValue));
+        const protocol = videoChannelProtocol(configValue, modelValue);
+        const videoTranslation = isSeedAudioVideoTranslation(modelValue, protocol);
+        const gemini = geminiVideoOperation(modelValue, protocol);
         const klingV26 = isAPIMartKlingV26Config(configValue, modelValue);
         const klingV3 = isKlingV3Config(configValue, modelValue);
         const kling = klingV26 || klingV3;
         const omni = kieKlingOmniVariant(configValue, modelValue);
         const acceptsVideoReferences = omni === "reference-to-video" || omni === "transformation";
         const supportsElements = omni !== "transformation";
-        if (!text && gemini !== "upscale" && !isAutoDLConfig(configValue, modelValue)) {
+        if (!text && !videoTranslation && gemini !== "upscale" && !isAutoDLConfig(configValue, modelValue)) {
             message.error("请输入视频提示词");
             return null;
         }
@@ -660,6 +677,14 @@ export default function VideoPage() {
             message.warning("请先完成配置");
             openConfigDialog(true);
             return null;
+        }
+        if (videoTranslation) {
+            const error = seedAudioTranslationInputError(configValue.videoTargetLanguage, { references: referenceItems, firstFrame: firstFrameItem, lastFrame: lastFrameItem, videoReferences: videoReferenceItems, audioReferences: audioReferenceItems });
+            if (error) {
+                message.error(error);
+                return null;
+            }
+            return { text: "", model: modelValue, config: { ...buildVideoConfig(configValue, modelValue), videoSeconds: "", vquality: "" }, references: [], firstFrame: null, lastFrame: null, videoReferences: [...videoReferenceItems], audioReferences: [], taskCount: normalizeVideoCount(taskCountValue) };
         }
         if (kling && omni !== "reference-to-video" && referenceItems.length > (omni === "transformation" ? 4 : 2)) {
             message.error(`Kling 参考图最多 ${omni === "transformation" ? 4 : 2} 张`);
@@ -935,6 +960,7 @@ export default function VideoPage() {
         if (result.config.videoSeconds) updateConfig("videoSeconds", result.config.videoSeconds);
         if (result.config.videoMode) updateConfig("videoMode", result.config.videoMode);
         updateConfig("videoReferenceMode", result.config.videoReferenceMode);
+        if (isSeedAudioVideoTranslation(nextModel)) updateConfig("videoTargetLanguage", result.config.videoTargetLanguage);
         updateConfig("videoMultiShot", result.config.videoMultiShot || "false");
         updateConfig("videoShotType", result.config.videoShotType || "intelligence");
         updateConfig("videoMultiPrompt", normalizeKlingMultiPrompts(result.config.videoMultiPrompt));
@@ -1033,7 +1059,7 @@ export default function VideoPage() {
             setVideoReferences((value) => [...value, { id: nanoid(), name: payload.title, type: payload.mimeType || "video/mp4", url: payload.url, storageKey: payload.storageKey, width: payload.width, height: payload.height, bytes: payload.bytes }].slice(0, videoReferenceLimit));
         };
         const insertAudio = () => {
-            if (isKlingWorkbench || gemini) {
+            if (isKlingWorkbench || gemini || videoTranslation) {
                 message.warning("当前模型不支持参考音频");
                 return;
             }
@@ -1289,6 +1315,7 @@ export default function VideoPage() {
         if (log.config.videoSeconds) updateConfig("videoSeconds", log.config.videoSeconds);
         if (log.config.videoMode) updateConfig("videoMode", log.config.videoMode);
         updateConfig("videoReferenceMode", log.config.videoReferenceMode);
+        if (isSeedAudioVideoTranslation(nextModel)) updateConfig("videoTargetLanguage", log.config.videoTargetLanguage);
         updateConfig("videoMultiShot", log.config.videoMultiShot || "false");
         updateConfig("videoShotType", log.config.videoShotType || "intelligence");
         updateConfig("videoMultiPrompt", normalizeKlingMultiPrompts(log.config.videoMultiPrompt));
@@ -1510,7 +1537,7 @@ export default function VideoPage() {
             <input
                 ref={fileInputRef}
                 type="file"
-                accept={isKlingWorkbench ? (klingAcceptsVideoReferences ? "image/*,video/mp4,video/quicktime" : "image/*") : "image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"}
+                accept={videoTranslation ? "video/mp4,video/quicktime,.mp4,.mov" : isKlingWorkbench ? (klingAcceptsVideoReferences ? "image/*,video/mp4,video/quicktime" : "image/*") : "image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"}
                 multiple
                 className="hidden"
                 onChange={(event) => {
@@ -1643,6 +1670,7 @@ function WorkbenchPanel({
     bottomSettingsCollapsed?: boolean;
     setBottomSettingsCollapsed?: (value: boolean) => void;
 }) {
+    const videoTranslation = !config.videoWorkflowRef && isSeedAudioVideoTranslation(model, videoChannelProtocol(config, model));
     const gemini = config.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const omniLimits = omniReferenceLimits({ ...config, model, videoModel: model });
     const referenceMode = config.videoReferenceMode || (firstFrame || lastFrame ? "frames" : "omni");
@@ -1652,20 +1680,22 @@ function WorkbenchPanel({
     const frameCount = frameReferencesEnabled ? Number(Boolean(firstFrame)) + Number(Boolean(lastFrame)) : 0;
     const templateInputImageCount = pickerUsesFrames ? frameCount : Math.min(references.length, 10) + frameCount;
     const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
-    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, inputImageCount: Number(pickerReferences.hasImageReferences), templateInputImageCount });
+    const sourceDurationMs = videoReferences.length === 1 ? videoReferences[0].durationMs : undefined;
+    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined, inputImageCount: Number(pickerReferences.hasImageReferences), templateInputImageCount });
     const billingRate = modelCreditRate(modelCosts, model, config.vquality);
     const actualBilling = billingRate?.billingMode === "fal_actual";
+    const sourceBilling = billingRate?.billingRule === "fal_actual_source_video";
     const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? (
         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-            {actualBilling ? geminiVideoUsesSourceDuration(model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算" : "预估"}
-            {credits === null ? "待确认" : <><CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点</>}
+            {sourceBilling ? "按原视频时长预扣" : actualBilling ? geminiVideoUsesSourceDuration(model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算" : "预估"}
+            {credits === null ? sourceBilling && billingRate ? ` ${billingRate.credits} 点／秒，等待确认原片时长` : "待确认" : <><CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点</>}
             {taskCount > 1 ? `（${taskCount} 个任务）` : ""}
             {actualBilling ? `；待官方完整账单 × ${billingRate?.billingMultiplier} 倍结算、多退少补${!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}` : ""}
         </span>
     ) : null;
     const referenceModeControl = omniLimits ? <div className="space-y-2"><div className="text-xs opacity-65">生成方式</div><div className="flex gap-2">{(["frames", "omni"] as const).map((mode) => <Button key={mode} type={referenceMode === mode ? "primary" : "default"} onClick={() => updateConfig("videoReferenceMode", mode)}>{mode === "omni" ? "全能参考" : "首尾帧"}</Button>)}</div><div className="text-xs opacity-65">{referenceMode === "omni" ? `最多 ${omniLimits.images} 张图片、${omniLimits.videos} 个视频、${omniLimits.audios} 个音频；首尾帧不参与生成。` : "指定首帧后生成；普通参考素材不参与生成。"}</div></div> : null;
     const magi2 = !config.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(config, model) === "apimart";
-    const referenceLimits = gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
+    const referenceLimits = videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
         || (channelProtocolForConfig({ ...config, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")))) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
     const autodl = !config.videoWorkflowRef && isAutoDLConfig(config, model);
     const { data: autodlWorkflow } = useAutoDLWorkflow(config, model);
@@ -1742,7 +1772,7 @@ function WorkbenchPanel({
                 <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-stone-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
                     <div className="flex flex-col gap-3">
                         <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-                            <Input.TextArea
+                            {videoTranslation ? <div className="self-center text-sm text-muted-foreground">{seedAudioTranslationHint}</div> : <Input.TextArea
                                 value={prompt}
                                 disabled={gemini === "upscale"}
                                 maxLength={gemini ? 20000 : undefined}
@@ -1753,11 +1783,13 @@ function WorkbenchPanel({
                                 onPressEnter={(event) => {
                                     if (!event.shiftKey && canGenerate) onGenerate();
                                 }}
-                            />
+                            />}
                             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                                <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
-                                <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
-                                <Button title="我的素材" icon={<FolderPlus className="size-4" />} onClick={() => onOpenAssetPicker()} />
+                                {videoTranslation ? null : <>
+                                    <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
+                                    <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
+                                </>}
+                                <Button title="我的素材" icon={<FolderPlus className="size-4" />} onClick={() => onOpenAssetPicker(videoTranslation ? "video" : undefined)} />
                                 <Button title="参数配置" className={`lg:hidden ${!bottomSettingsCollapsed ? "!border-sky-500/30 !bg-sky-500/10 !text-sky-500" : ""}`} icon={<SlidersHorizontal className="size-4" />} onClick={() => setBottomSettingsCollapsed?.(!bottomSettingsCollapsed)} />
                                 <Button title="切换到侧边工作台" icon={<PanelLeft className="size-4" />} onClick={() => onLayoutChange("side")} />
                                 <Button type="primary" className="h-9 rounded-xl px-4 font-medium lg:!hidden" icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
@@ -1780,7 +1812,9 @@ function WorkbenchPanel({
                                 模型
                                 <ModelPicker config={config} value={model} channelId={config.videoChannelId} workflowRef={config.videoWorkflowRef} onWorkflowChange={(value) => updateConfig("videoWorkflowRef", value)} onChange={handleVideoModelChange} capability="video" {...pickerReferences} className="canvas-compact-control !h-11 !rounded-xl" onMissingConfig={() => openConfigDialog(false)} fullWidth />
                             </label>
-                            {klingBottom ? (
+                            {videoTranslation ? (
+                                <QuickSelect label="目标语言" value={config.videoTargetLanguage || ""} options={[{ value: "", label: "请选择" }, ...seedAudioTranslationLanguages]} onChange={(value) => updateConfig("videoTargetLanguage", value)} />
+                            ) : klingBottom ? (
                                 <KlingV26BottomSettings config={config} updateConfig={updateConfig} generateAudio={generateAudio} isKlingV3={klingBottomVariant === "v3"} />
                             ) : gemini ? (
                                 <>
@@ -1825,7 +1859,7 @@ function WorkbenchPanel({
                 <WorkbenchHeader currentLayout={currentLayout} onLayoutChange={onLayoutChange} />
             </div>
             <div className="thin-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
-                <WorkbenchSection title="提示词">
+                {videoTranslation ? null : <WorkbenchSection title="提示词">
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPastePrompt}>读取剪贴板</Button>
@@ -1835,15 +1869,15 @@ function WorkbenchPanel({
                         </div>
                         <Input.TextArea value={prompt} disabled={gemini === "upscale"} maxLength={gemini ? 20000 : undefined} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder={gemini === "upscale" ? "视频超分无需提示词，请添加原视频并选择目标分辨率" : "描述镜头运动、主体动作、场景氛围和画面风格"} />
                     </div>
-                </WorkbenchSection>
+                </WorkbenchSection>}
                 {referenceModeControl}
-                {frameReferencesEnabled || (gemini && (firstFrame || lastFrame)) ? (
-                    <WorkbenchSection title={gemini ? "请移除首尾帧" : "首尾帧"} count={[firstFrame, lastFrame].filter(Boolean).length}>
+                {frameReferencesEnabled || ((gemini || videoTranslation) && (firstFrame || lastFrame)) ? (
+                    <WorkbenchSection title={gemini || videoTranslation ? "请移除首尾帧" : "首尾帧"} count={[firstFrame, lastFrame].filter(Boolean).length}>
                         <FrameReferenceStrip firstFrame={firstFrame} lastFrame={lastFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onRemoveFrame={onRemoveFrame} />
                     </WorkbenchSection>
                 ) : null}
                 {!omniLimits || referenceMode === "omni" ? <>
-                {!gemini || gemini === "reference-to-video" || Boolean(references.length) ? <WorkbenchSection title="参考图" count={references.length}>
+                {(!videoTranslation && (!gemini || gemini === "reference-to-video") || Boolean(references.length)) ? <WorkbenchSection title="参考图" count={references.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteReferences}>剪切板</Button>
@@ -1853,7 +1887,7 @@ function WorkbenchPanel({
                         <ReferenceImageStrip references={references} maxCount={referenceLimits.images} onRemoveReference={onRemoveReference} onMoveReference={onMoveReference} />
                     </div>
                 </WorkbenchSection> : null}
-                <WorkbenchSection title={gemini && gemini !== "reference-to-video" ? "原视频" : "参考视频"} count={videoReferences.length}>
+                <WorkbenchSection title={videoTranslation || (gemini && gemini !== "reference-to-video") ? "原视频" : "参考视频"} count={videoReferences.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteVideoReferences}>剪贴板</Button>
@@ -1863,7 +1897,7 @@ function WorkbenchPanel({
                         <ReferenceVideoStrip references={videoReferences} maxCount={referenceLimits.videos} onRemoveReference={onRemoveVideoReference} onMoveReference={onMoveVideoReference} />
                     </div>
                 </WorkbenchSection>
-                {!gemini || Boolean(audioReferences.length) ? <WorkbenchSection title="参考音频" count={audioReferences.length}>
+                {(!videoTranslation && !gemini || Boolean(audioReferences.length)) ? <WorkbenchSection title="参考音频" count={audioReferences.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteAudioReferences}>剪贴板</Button>
@@ -2517,6 +2551,7 @@ function buildDisplayConfig(config: AiConfig, model: string): GenerationLogConfi
         videoSeconds: config.videoSeconds,
         videoMode: config.videoMode,
         videoReferenceMode: config.videoReferenceMode,
+        videoTargetLanguage: config.videoTargetLanguage,
         videoNegativePrompt: config.videoNegativePrompt,
         videoMultiShot: config.videoMultiShot,
         videoShotType: config.videoShotType,
@@ -2669,6 +2704,11 @@ function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): Genera
     const model = task.model || request.model || fallbackConfig.videoModel || fallbackConfig.model || "";
     const taskChannelId = videoTaskChannelId(task);
     const config = buildVideoConfig({ ...fallbackConfig, model, videoModel: model, activeChannelId: taskChannelId || fallbackConfig.activeChannelId, videoChannelId: taskChannelId || fallbackConfig.videoChannelId, size: request.size || fallbackConfig.size, vquality: request.resolution || fallbackConfig.vquality, videoSeconds: request.seconds || fallbackConfig.videoSeconds, videoMode: request.mode || fallbackConfig.videoMode, videoNegativePrompt: request.negativePrompt || fallbackConfig.videoNegativePrompt, videoCharacterOrientation: request.characterOrientation || fallbackConfig.videoCharacterOrientation, videoMultiShot: request.multiShot || fallbackConfig.videoMultiShot, videoShotType: request.shotType || fallbackConfig.videoShotType, videoMultiPrompt: request.multiPrompt.length ? request.multiPrompt : fallbackConfig.videoMultiPrompt, videoElementList: request.elementList.length ? request.elementList : fallbackConfig.videoElementList }, model);
+    if (isSeedAudioVideoTranslation(model)) {
+        config.videoTargetLanguage = supportsSeedAudioTargetLanguage(request.targetLanguage) ? request.targetLanguage : undefined;
+        config.videoSeconds = task.seconds || "";
+        config.vquality = "";
+    }
     const modelId = modelKey(model);
     if (modelId === "apimart-zoe" || modelId.includes("seedance-2-5") || modelId.includes("seedance2-5") || modelId.includes("sd2-5")) {
         task.draft = request.draft && !request.sourceDraftId;
@@ -2749,6 +2789,7 @@ function parseBackendVideoRequest(value?: string, task?: VideoResponse) {
         mode: pick("mode", "videoMode"),
         negativePrompt: pick("negative_prompt", "videoNegativePrompt"),
         characterOrientation: pick("character_orientation", "videoCharacterOrientation"),
+        targetLanguage: pick("target_language"),
         multiShot: pick("multi_shot", "multi_shots", "videoMultiShot"),
         shotType: pick("shot_type", "videoShotType"),
         multiPrompt: parseRequestMultiPrompt(fields?.multi_prompt ?? parsed.multi_prompt),
@@ -3164,6 +3205,7 @@ function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
         videoSeconds: log.config?.videoSeconds || log.seconds || "",
         videoMode: log.config?.videoMode || "std",
         videoReferenceMode: log.config?.videoReferenceMode,
+        videoTargetLanguage: log.config?.videoTargetLanguage,
         videoNegativePrompt: log.config?.videoNegativePrompt || "",
         videoMultiShot: log.config?.videoMultiShot || "false",
         videoShotType: log.config?.videoShotType || "intelligence",
@@ -3187,6 +3229,7 @@ function buildLog({ prompt, model, config, references, firstFrame, lastFrame, vi
         videoSeconds: config.videoSeconds,
         videoMode: config.videoMode,
         videoReferenceMode: config.videoReferenceMode,
+        videoTargetLanguage: config.videoTargetLanguage,
         videoNegativePrompt: config.videoNegativePrompt,
         videoMultiShot: config.videoMultiShot,
         videoShotType: config.videoShotType,
@@ -3199,7 +3242,7 @@ function buildLog({ prompt, model, config, references, firstFrame, lastFrame, vi
     return {
         id: nanoid(),
         createdAt: Date.now(),
-        title: prompt.slice(0, 12) || "未命名",
+        title: isSeedAudioVideoTranslation(model) ? "视频翻译" : prompt.slice(0, 12) || "未命名",
         prompt,
         time: new Date().toLocaleString("zh-CN", { hour12: false }),
         model,

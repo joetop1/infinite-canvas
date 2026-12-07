@@ -148,10 +148,15 @@ func uploadStoredFalMedia(ctx context.Context, channel model.ModelChannel, id st
 	if size == 0 || size > limit {
 		return "", fmt.Errorf("转存素材为空或超过 200MB")
 	}
-	if _, err = file.Seek(0, io.SeekStart); err != nil {
+	return uploadFalMediaFile(ctx, channel, file, size, path.Base(download.Object.ObjectKey), download.Object.MimeType)
+}
+
+// Upload the same local bytes that were inspected, independently of the source URL.
+func uploadFalMediaFile(ctx context.Context, channel model.ModelChannel, file *os.File, size int64, filename, contentType string) (string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	metadata, _ := json.Marshal(map[string]string{"file_name": path.Base(download.Object.ObjectKey), "content_type": download.Object.MimeType})
+	metadata, _ := json.Marshal(map[string]string{"file_name": filename, "content_type": contentType})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3", bytes.NewReader(metadata))
 	if err != nil {
 		return "", err
@@ -185,7 +190,7 @@ func uploadStoredFalMedia(ctx context.Context, channel model.ModelChannel, id st
 		return "", err
 	}
 	request.ContentLength = size
-	request.Header.Set("Content-Type", download.Object.MimeType)
+	request.Header.Set("Content-Type", contentType)
 	response, err = SafeProxyHTTPClient().Do(request)
 	if err != nil {
 		return "", fmt.Errorf("上传 Fal 素材失败")

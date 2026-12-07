@@ -1,4 +1,5 @@
 import { geminiVideoLabels, geminiVideoOperation } from "@/lib/gemini-omni-video";
+import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 import { billingRuleRequiresResolution, billingRuleUsesResolution } from "@/constant/credits";
 import type { AdminBillingRule, AdminModelCost, AdminPublicModelChannelSettings } from "@/services/api/admin";
 import type { ModelCapability } from "@/stores/use-config-store";
@@ -28,6 +29,7 @@ export type CatalogModel = {
     reason: string;
     tags: string[];
     priceUnit: string;
+    billingRule?: AdminBillingRule;
     billingMode?: "fal_actual";
     billingMultiplier?: number;
     inputTokenCreditsPerMillion?: number;
@@ -51,6 +53,7 @@ const typeLabels: Record<string, string> = {
 function modelType(id: string, category: ModelCapability, official?: string) {
     const gemini = geminiVideoOperation(id);
     if (gemini) return geminiVideoLabels[gemini];
+    if (isSeedAudioVideoTranslation(id)) return "视频翻译";
     if (official) return typeLabels[official] || official;
     const suffix = id.split("/").at(-1) || "";
     return typeLabels[suffix] || (suffix === "edit" ? "图像编辑" : modelCategories.find((item) => item.value === category)!.label + "生成");
@@ -68,6 +71,7 @@ function thumbnailURL(value?: string) {
 function modelPriceUnit(rule: AdminBillingRule | undefined, category: ModelCapability) {
     if (rule === "per_request") return "点 / 次";
     if (rule === "per_image") return "点 / 张";
+    if (rule === "fal_actual_source_video") return "点 / 源视频秒";
     if (rule || category === "video") return "点 / 秒";
     return category === "image" ? "点 / 张" : "点 / 次";
 }
@@ -78,7 +82,7 @@ function modelPrices(id: string, category: ModelCapability, rows: AdminModelCost
     const hasInputImageFee = rule ? rule === "per_second_plus_input_image" : category === "video";
     const tiersRequired = billingRuleRequiresResolution(rule, tierRows.length > 0, id);
     const prices: CatalogModel["prices"] = tiersRequired ? [] : [
-        { label: rule === "per_second" ? "统一秒价" : "默认", credits: base?.credits ?? null, ...(hasInputImageFee && base?.inputImageCredits !== undefined ? { inputImageCredits: base.inputImageCredits } : {}) },
+        { label: rule === "per_second" || rule === "fal_actual_source_video" ? "统一秒价" : "默认", credits: base?.credits ?? null, ...(hasInputImageFee && base?.inputImageCredits !== undefined ? { inputImageCredits: base.inputImageCredits } : {}) },
     ];
     if (rule ? billingRuleUsesResolution(rule) : category === "video") {
         const seen = new Set<string>();
@@ -107,18 +111,19 @@ export function buildModelCatalog(settings: AdminPublicModelChannelSettings | un
                     const contract = metadata?.generation_contract;
                     const category = modelCategories.find((item) => modelMatchesCapability(id, item.value, channel.protocol, channel.modelCapabilities))?.value || "text";
                     const idError = channel.parameterTranslationModels?.includes(id) ? "" : channelModelIdError(channel.protocol, id);
-                    const status: CatalogModel["status"] = contract?.status === "syncing" ? "syncing" : contract?.status === "unadapted" || idError ? "pending" : "ready";
-                    const reason = contract?.reason || idError;
+                    const costRows = settings.modelCosts.filter((rate) => rate.model.trim() === id);
+                    const rule = costRows.find((rate) => rate.billingRule)?.billingRule;
+                    const billing = costRows.find((rate) => rate.model === id && rate.billingMode === "fal_actual");
+                    const sourceVideoNeedsPricing = isSeedAudioVideoTranslation(id, channel.protocol) && rule !== "fal_actual_source_video";
+                    const status: CatalogModel["status"] = contract?.status === "syncing" ? "syncing" : contract?.status === "unadapted" || idError || sourceVideoNeedsPricing ? "pending" : "ready";
+                    const reason = contract?.reason || idError || (sourceVideoNeedsPricing ? "等待配置源视频时长计费" : "");
                     const name = metadata?.name?.replace(/^[^:]+:\s*/, "") || (category === "image" ? imageModelDisplayName(id, metadata) : category === "video" ? videoModelDisplayName(id) : id);
                     const capabilityTags = status !== "ready" ? [] : category === "image" ? imageModelPickerTags(metadata) : category === "video" ? videoModelPickerTags(id, channel.protocol, metadata) : category === "audio" ? ["音频生成"] : ["文本问答"];
                     const type = modelType(id, category, metadata?.category);
                     const description = metadata?.description?.trim() || `支持${type}，可用参数与能力见下方标签。`;
                     const thumbnail = thumbnailURL(metadata?.thumbnail_url);
                     const tags = [...new Set([...(metadata?.tags || []), ...capabilityTags])];
-                    const costRows = settings.modelCosts.filter((rate) => rate.model.trim() === id);
-                    const rule = costRows.find((rate) => rate.billingRule)?.billingRule;
-                    const billing = costRows.find((rate) => rate.model === id && rate.billingMode === "fal_actual");
-                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, priceUnit: modelPriceUnit(rule, category), prices: modelPrices(id, category, costRows, rule) };
+                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, ...(rule ? { billingRule: rule } : {}), priceUnit: modelPriceUnit(rule, category), prices: modelPrices(id, category, costRows, rule) };
                 });
         })
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.channel.localeCompare(b.channel, "zh-CN"));

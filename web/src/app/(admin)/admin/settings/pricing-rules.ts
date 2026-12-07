@@ -1,5 +1,6 @@
 import type { AdminBillingRule, AdminModelCost, OfficialPriceRow } from "@/services/api/admin";
 import { geminiVideoOperation } from "@/lib/gemini-omni-video";
+import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 
 export const priceResolutionKey = (value = "") => value.trim().toLowerCase().replace(/p$/, "");
 
@@ -11,14 +12,27 @@ export const billingRuleOptions: Array<{ value: AdminBillingRule | ""; label: st
     { value: "per_second_by_resolution", label: "按分辨率与秒数" },
     { value: "per_second_plus_input_image", label: "视频秒数＋输入图片" },
     { value: "fal_actual", label: "官方实际账单 × 倍率" },
+    { value: "fal_actual_source_video", label: "源视频时长预扣 · 官方账单" },
 ];
+
+export function billingRuleOptionsForModel(model: string) {
+    const sourceVideo = isSeedAudioVideoTranslation(model);
+    return billingRuleOptions.map((option) => ({
+        ...option,
+        disabled: option.value === "fal_actual_source_video" ? !sourceVideo : sourceVideo && Boolean(option.value),
+    }));
+}
+
+function usesActualBilling(rule?: AdminBillingRule | "") {
+    return rule === "fal_actual" || rule === "fal_actual_source_video";
+}
 
 export function modelBillingRule(costs: AdminModelCost[], model: string) {
     return costs.find((rate) => rate.model === model && rate.billingRule)?.billingRule;
 }
 
 export function usesPriceTiers(rule?: AdminBillingRule, legacyVideo = false) {
-    return rule ? !["per_request", "per_second"].includes(rule) : legacyVideo;
+    return rule ? !["per_request", "per_second", "fal_actual_source_video"].includes(rule) : legacyVideo;
 }
 
 export function activePriceRow(costs: AdminModelCost[], model: string, resolution = "") {
@@ -32,34 +46,41 @@ export function activePriceRow(costs: AdminModelCost[], model: string, resolutio
 export function priceUnit(rule?: AdminBillingRule, legacyVideo = false, actual = false) {
     if (rule === "per_image") return "点 / 张输出图";
     if (rule === "per_request") return "点 / 次";
+    if (rule === "fal_actual_source_video") return "点 / 源视频秒";
     return rule || legacyVideo || actual ? "点 / 秒" : "点（原规则）";
 }
 
 export function changeModelBillingRule(costs: AdminModelCost[], model: string, rule: AdminBillingRule | "") {
     const rates = costs.filter((rate) => rate.model === model);
-    const needsDefault = !rates.length || rule === "per_request" || rule === "per_second";
+    const needsDefault = !rates.length || rule === "per_request" || rule === "per_second" || rule === "fal_actual_source_video";
     const current = needsDefault && !rates.some((rate) => !priceResolutionKey(rate.resolution)) ? [...costs, { model, credits: 0 }] : costs;
     return current.map((rate) => {
         if (rate.model !== model) return rate;
         const next = { ...rate, billingRule: rule || undefined };
-        if (rule === "fal_actual") next.billingMode = "fal_actual";
-        else if (rule) {
+        if (usesActualBilling(rule)) next.billingMode = "fal_actual";
+        else if (rule || rate.billingRule === "fal_actual_source_video") {
             delete next.billingMode;
             delete next.billingMultiplier;
             delete next.inputTokenCreditsPerMillion;
         }
         if (rule && rule !== "per_second_plus_input_image") delete next.inputImageCredits;
+        if (rule === "fal_actual_source_video") delete next.inputTokenCreditsPerMillion;
         return next;
     });
 }
 
 export function officialPriceRuleError(costs: AdminModelCost[], row: OfficialPriceRow) {
     const rule = modelBillingRule(costs, row.model);
-    if (!rule) return "";
     const unit = row.unit.trim().toLowerCase();
     const seconds = ["second", "seconds", "video_second"].includes(unit);
+    if (row.billingRule === "fal_actual_source_video") {
+        if (isSeedAudioVideoTranslation(row.model) && (!rule || rule === row.billingRule) && row.billingMode === "fal_actual" && seconds && !row.resolution && row.inputImageUsd === undefined && row.inputTokenUsdPerMillion === undefined) return "";
+        return "官方报价需要选择源视频时长模板并使用统一秒价，保留当前价格";
+    }
+    if (!rule) return "";
     const hasImageFee = (row.inputImageUsd ?? 0) > 0;
-    const compatible = rule === "fal_actual" ? row.billingMode === "fal_actual" && seconds
+    const compatible = rule === "fal_actual_source_video" ? false
+        : rule === "fal_actual" ? row.billingMode === "fal_actual" && seconds
         : row.billingMode === "fal_actual" ? false
         : rule === "per_image" ? ["image", "images"].includes(unit) && !hasImageFee
         : rule === "per_request" ? ["request", "requests"].includes(unit) && !row.resolution && !hasImageFee
@@ -75,10 +96,15 @@ export function modelPricingError(costs: AdminModelCost[]) {
         if (rules.size > 1) return `模型 ${model} 的所有价格档必须使用相同计费模板`;
         const rule = modelBillingRule(rates, model);
         if (rule && !billingRuleOptions.some((option) => option.value === rule)) return `模型 ${model} 的计费模板无效`;
-        if (rule && rule !== "fal_actual" && rates.some((rate) => rate.billingMode === "fal_actual" || (rate.billingMultiplier ?? 0) !== 0 || (rate.inputTokenCreditsPerMillion ?? 0) !== 0)) return `模型 ${model} 切换固定规则请清除官方账单模式、倍率和Token参考价`;
+        if (rule && !usesActualBilling(rule) && rates.some((rate) => rate.billingMode === "fal_actual" || (rate.billingMultiplier ?? 0) !== 0 || (rate.inputTokenCreditsPerMillion ?? 0) !== 0)) return `模型 ${model} 切换固定规则请清除官方账单模式、倍率和Token参考价`;
         if (rule && rates.some((rate) => !Number.isFinite(rate.credits) || rate.credits < 0 || !Number.isFinite(rate.inputImageCredits ?? 0) || (rate.inputImageCredits ?? 0) < 0)) return `模型 ${model} 的价格必须是有限的非负数`;
         if (rule && rule !== "per_second_plus_input_image" && rates.some((rate) => (rate.inputImageCredits ?? 0) !== 0)) return `模型 ${model} 仅视频秒数＋输入图片模板可设置输入图片附加费`;
-        if (rule === "fal_actual" && rates.some((rate) => rate.billingMode !== "fal_actual" || !Number.isFinite(rate.billingMultiplier) || rate.billingMultiplier! <= 0 || rate.billingMultiplier! > 1000 || !Number.isFinite(rate.inputTokenCreditsPerMillion ?? 0) || (rate.inputTokenCreditsPerMillion ?? 0) < 0)) return `模型 ${model} 的实际账单模板需要有效的独立倍率（大于0且不超过1000）`;
+        if (usesActualBilling(rule) && rates.some((rate) => rate.billingMode !== "fal_actual" || !Number.isFinite(rate.billingMultiplier) || rate.billingMultiplier! <= 0 || rate.billingMultiplier! > 1000 || !Number.isFinite(rate.inputTokenCreditsPerMillion ?? 0) || (rate.inputTokenCreditsPerMillion ?? 0) < 0)) return `模型 ${model} 的实际账单模板需要有效的独立倍率（大于0且不超过1000）`;
+        if (rule === "fal_actual_source_video") {
+            if (!isSeedAudioVideoTranslation(model)) return `模型 ${model} 尚未适配源视频时长计费`;
+            if (rates.some((rate) => (rate.inputTokenCreditsPerMillion ?? 0) !== 0)) return `模型 ${model} 的源视频时长模板无需配置输入 Token 参考价`;
+            if (rates.some((rate) => rate.billingMultiplier !== rates[0].billingMultiplier)) return `模型 ${model} 的实际账单倍率必须一致`;
+        }
         if (rule === "per_second_by_resolution" && !rates.some((rate) => priceResolutionKey(rate.resolution))) return `模型 ${model} 的分辨率秒价模板需要至少一个分辨率价格档`;
         if (rule) {
             const active = rates.filter((rate) => activePriceRow(rates, model, rate.resolution));

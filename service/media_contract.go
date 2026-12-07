@@ -110,7 +110,7 @@ func loadMediaContract(channel model.ModelChannel, name string) *mediaContractEn
 
 // PublishedMediaMetadata starts a bounded background refresh; settings reads stay fast.
 func PublishedMediaMetadata(channel model.ModelChannel, name string) json.RawMessage {
-	if !channel.StrictContracts && !IsFalNanoBanana21Edit(channel, name) {
+	if !channel.StrictContracts && !IsFalNanoBanana21Edit(channel, name) && !(IsFalChannel(channel) && IsSeedAudioVideoTranslation(name)) {
 		data := map[string]any{}
 		_ = json.Unmarshal(channel.ModelMetadata[name], &data)
 		if data != nil {
@@ -317,11 +317,21 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 		entry.Description.Bindings["images"] = images
 	}
 	requiredNames := contractRequired(entry.Schema, 0)
+	seedTranslation := IsFalChannel(channel) && IsSeedAudioVideoTranslation(path)
+	if seedTranslation {
+		language := contractTypeSchema(entry.Properties["target_language"], "string", 0)
+		video := entry.Description.Bindings["videos"]
+		if language == nil || len(language.Enum) == 0 || video.Name != "video_url" || video.Type != "string" ||
+			!slices.Contains(requiredNames, "video_url") || !slices.Contains(requiredNames, "target_language") {
+			return fail("官方视频翻译输入已变更，需重新核对")
+		}
+		entry.Description.Bindings["target_language"] = model.MediaContractField{Name: "target_language", Type: "string", Values: language.Enum}
+	}
 	for role, field := range entry.Description.Bindings {
 		field.Required = slices.Contains(requiredNames, field.Name) || role == "images" && IsFalNanoBanana21Edit(channel, path)
 		entry.Description.Bindings[role] = field
 	}
-	if _, ok := entry.Description.Bindings["prompt"]; !ok && mode != "upscale" {
+	if _, ok := entry.Description.Bindings["prompt"]; !ok && mode != "upscale" && !seedTranslation {
 		return fail("该模型未提供标准提示词输入，需人工适配")
 	}
 	bound := map[string]bool{}
@@ -334,7 +344,7 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 			return fail("必填参数 " + required + " 尚未适配，禁止直接生成")
 		}
 	}
-	entry.Description.RequiresReference = mode != "" || strings.Contains(path, "reference-to-video") || strings.HasSuffix(path, "/image-to-video") || strings.HasSuffix(path, "/edit")
+	entry.Description.RequiresReference = seedTranslation || mode != "" || strings.Contains(path, "reference-to-video") || strings.HasSuffix(path, "/image-to-video") || strings.HasSuffix(path, "/edit")
 	if entry.Description.RequiresReference && entry.Description.Bindings["images"].Name == "" && entry.Description.Bindings["videos"].Name == "" && entry.Description.Bindings["audios"].Name == "" {
 		return fail("参考素材需要结构化输入或专属映射，尚未适配")
 	}

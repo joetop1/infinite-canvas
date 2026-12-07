@@ -36,7 +36,13 @@ type VideoSubmission struct {
 	ContentAvailable                 bool
 }
 
+type VideoGenerationPreflight struct {
+	VideoBillingQuote
+	Seconds string
+}
+
 type VideoGenerationInput struct {
+	Preflight                                                             func(context.Context) (VideoGenerationPreflight, error)
 	BillingRule, BillingMode, BillingChannelFingerprint                   string
 	BillingMultiplier                                                     float64
 	ParameterTranslationSnapshot                                          string
@@ -74,6 +80,21 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 			return model.VideoTask{}, false, ErrVideoTaskKeyConflict
 		}
 		return previous, false, nil
+	}
+
+	// Inspect source media only for requests without a durable task. The atomic
+	// reservation below still elects a single submitter for concurrent retries.
+	if input.Preflight != nil {
+		prepared, err := input.Preflight(ctx)
+		if err != nil {
+			return model.VideoTask{}, false, err
+		}
+		if ctx.Err() != nil {
+			return model.VideoTask{}, false, safeMessageError{message: "提交已停止，尚未调用模型"}
+		}
+		input.Seconds, input.Credits = prepared.Seconds, prepared.Credits
+		input.BillingRule, input.BillingMode = prepared.BillingRule, prepared.BillingMode
+		input.BillingMultiplier, input.BillingChannelFingerprint = prepared.BillingMultiplier, prepared.BillingChannelFingerprint
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -120,7 +141,7 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 	}
 	defer cleanup()
 	submissionTimeout := videoSubmissionTimeout
-	if GeminiFamilyContractMode(input.Model) != "" {
+	if GeminiFamilyContractMode(input.Model) != "" || IsSeedAudioVideoTranslation(input.Model) {
 		submissionTimeout = maxVideoSubmissionTimeout
 	}
 	requestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), submissionTimeout)
@@ -219,7 +240,9 @@ func hasCancelledFalBillingRecovery(input VideoGenerationInput) bool {
 }
 
 func explicitFalBillingRecoveryModel(input VideoGenerationInput) string {
-	if input.BillingRule == model.BillingRuleFalActual && input.BillingMode == model.BillingRuleFalActual && input.BillingChannelFingerprint != "" {
+	if (input.BillingRule == model.BillingRuleFalActual ||
+		input.BillingRule == model.BillingRuleFalActualSourceVideo && IsSeedAudioVideoTranslation(input.Model)) &&
+		input.BillingMode == model.BillingRuleFalActual && input.BillingChannelFingerprint != "" {
 		return input.Model
 	}
 	return ""

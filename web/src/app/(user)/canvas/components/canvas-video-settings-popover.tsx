@@ -1,5 +1,6 @@
 "use client";
 
+import { isSeedAudioVideoTranslation, seedAudioTranslationLanguages } from "@/lib/seed-audio-video-translation";
 import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
@@ -21,7 +22,7 @@ export type CanvasVideoResourceOption = { nodeId: string; kind: "text" | "image"
 
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
-    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "videoCharacterOrientation", value: string) => void;
+    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "videoCharacterOrientation" | "videoTargetLanguage", value: string) => void;
     frameOptions?: CanvasVideoFrameOption[];
     resourceOptions?: CanvasVideoResourceOption[];
     metadata?: CanvasNodeMetadata;
@@ -68,13 +69,16 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, frameOption
 
     const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} frameOptions={frameOptions} resourceOptions={resourceOptions} metadata={metadata} firstFrameNodeId={firstFrameNodeId} lastFrameNodeId={lastFrameNodeId} onFrameChange={onFrameChange} onMetadataChange={onMetadataChange} visualOnly={visualOnly} /> : null;
 
+    const videoTranslation = !config.videoWorkflowRef && isSeedAudioVideoTranslation(config.model || config.videoModel, channelProtocolForConfig(config));
+    const targetLanguage = seedAudioTranslationLanguages.find((item) => item.value === config.videoTargetLanguage)?.label;
+
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={buttonIcon || <Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">
-                        {config.videoEditing ? "视频编辑 · " : null}{!visualOnly && metadata?.videoReferenceMode ? <>{metadata.videoReferenceMode === "omni" ? "全能参考" : "首尾帧"} · </> : null}{videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)}
-                        {visualOnly ? null : <> · {geminiVideoUsesSourceDuration(config.model || config.videoModel) ? "时长跟随原片" : videoSecondsLabel(config.videoSeconds)}</>}
+                        {videoTranslation ? targetLanguage || "选择目标语言" : <>{config.videoEditing ? "视频编辑 · " : null}{!visualOnly && metadata?.videoReferenceMode ? <>{metadata.videoReferenceMode === "omni" ? "全能参考" : "首尾帧"} · </> : null}{videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)}
+                        {visualOnly ? null : <> · {geminiVideoUsesSourceDuration(config.model || config.videoModel) ? "时长跟随原片" : videoSecondsLabel(config.videoSeconds)}</>}</>}
                     </span>
                 </Button>
             </span>
@@ -93,6 +97,7 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
     const topPlacement = placement?.startsWith("top");
     const style = { position: "fixed", zIndex: 1200, width, left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)), ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }), background: theme.toolbar.panel, borderRadius: 18, boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)", padding: 18, overflowY: "auto", color: theme.node.text } as const;
     const model = config.model || config.videoModel || "";
+    const videoTranslation = !config.videoWorkflowRef && isSeedAudioVideoTranslation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const gemini = geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const isAPIMartKlingV3 = isAPIMartKlingV3Config(config, model);
     const isKIEKlingV3 = isKIEKlingV3Config(config, model);
@@ -127,8 +132,8 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
                         </div>
                     </CanvasSettingGroup>
                 ) : null}
-                {gemini && (firstFrameNodeId || lastFrameNodeId) ? <Button size="small" onClick={() => onFrameChange?.({ firstFrameNodeId: undefined, lastFrameNodeId: undefined })}>清除不支持的首尾帧</Button> : null}
-                {config.videoEditing && !gemini ? <>
+                {(gemini || videoTranslation) && (firstFrameNodeId || lastFrameNodeId) ? <Button size="small" onClick={() => onFrameChange?.({ firstFrameNodeId: undefined, lastFrameNodeId: undefined })}>清除不支持的首尾帧</Button> : null}
+                {config.videoEditing && !gemini && !videoTranslation ? <>
                     <div className="text-sm leading-6" style={{ color: theme.node.muted }}>编辑原视频，时长跟随原片。原片需为 3–15 秒，支持最多 4 张参考图。输出为 {config.model.includes("/pro/") ? "1080p" : "720p"}；不支持首尾帧或参考音频。</div>
                     <div className="flex items-center justify-between text-sm"><span>保留原视频声音</span><Switch checked={metadata?.videoKeepAudio !== false} onChange={(value) => onMetadataChange?.({ videoKeepAudio: value })} /></div>
                 </> : <VideoSettingsPanel config={config} modelName={visualOnly ? config.videoModel || config.model : undefined} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} showTitle={false} className="space-y-4" hideNegativePrompt={isKlingV3} visualOnly={visualOnly} />}

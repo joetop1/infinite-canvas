@@ -1,5 +1,7 @@
 "use client";
 
+import { seedAudioVideoTranslationModel } from "@/lib/seed-audio-video-translation";
+
 import type { ModelMetadata } from "@/lib/openrouter-catalog";
 
 import { useMemo } from "react";
@@ -68,6 +70,7 @@ export type AiConfig = {
     videoMode: string;
     videoEditing?: boolean;
     videoKeepAudio?: boolean;
+    videoTargetLanguage?: string;
     videoReferenceMode?: "omni" | "frames";
     videoNegativePrompt: string;
     videoMultiShot: string;
@@ -351,6 +354,7 @@ function isTextModelName(model: string) {
 
 export function modelMatchesCapability(model: string, capability?: ModelCapability, protocol = "", modelCapabilities: ModelCapabilities = {}) {
     if (!capability) return true;
+    if (model === seedAudioVideoTranslationModel) return (!protocol || protocol === "fal") && capability === "video";
     if (Object.hasOwn(modelCapabilities, model)) return modelCapabilities[model] === capability;
     if (protocol === "autodl") {
         if (capability === "audio") return model === "indextts2-v1";

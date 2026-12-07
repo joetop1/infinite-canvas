@@ -1,5 +1,7 @@
 "use client";
 
+import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/lib/seed-audio-video-translation";
+import type { ReferenceVideo } from "@/types/media";
 import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 
 import { imageModelCapabilityError } from "@/lib/image-model-capabilities";
@@ -50,7 +52,7 @@ type CanvasNodePromptPanelProps = {
     onStartReferenceSelection?: (nodeId: string) => void;
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
-    readVideoBillingInput: (prompt: string) => VideoBillingInput;
+    readVideoBillingInput: (prompt: string) => VideoBillingInput & { referenceVideos: ReferenceVideo[] };
     onImageSettingsOpenChange?: (open: boolean) => void;
 };
 
@@ -61,6 +63,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
+    const videoTranslation = mode === "video" && !node.metadata?.workflowRef && isSeedAudioVideoTranslation(config.model, channelProtocolForConfig(config));
     const { data: autodlWorkflow } = useAutoDLWorkflow(config, mode === "video" ? config.model : "");
     const isPanorama = isPanoramaNodeType(node.type);
     const textOverwrite = node.type === CanvasNodeType.Text && globalConfig.nodeRegenerateBehavior === "overwrite" && Boolean(node.metadata?.clientTaskId);
@@ -77,7 +80,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const hasVideoImageReferences = mode === "video" && (framesOnly ? Boolean(node.metadata?.firstFrameNodeId || node.metadata?.lastFrameNodeId) : mentionReferences.some((reference) => reference.active && reference.kind === "image") || connectedNodes.some((item) => isCanvasImageNodeType(item.type)) || (!omniLimits && Boolean(node.metadata?.firstFrameNodeId || node.metadata?.lastFrameNodeId)));
     const hasVideoReferences = mode === "video" && !framesOnly && mentionReferences.some((reference) => reference.active && reference.kind === "video");
     const hasAudioReferences = mode === "video" && !framesOnly && mentionReferences.some((reference) => reference.active && reference.kind === "audio");
-    const editModelError = node.metadata?.videoEditing && !geminiVideoOperation(config.model, channelProtocolForConfig(config)) && !supportsVideoEditing(config.model, channelProtocolForConfig(config)) ? "请选择已适配的视频编辑模型" : "";
+    const editModelError = node.metadata?.videoEditing && !videoTranslation && !geminiVideoOperation(config.model, channelProtocolForConfig(config)) && !supportsVideoEditing(config.model, channelProtocolForConfig(config)) ? "请选择已适配的视频编辑模型" : "";
     const videoReferenceError = editModelError || (mode === "video" && !node.metadata?.workflowRef ? videoModelReferenceError(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }), { hasImageReferences: hasVideoImageReferences, hasVideoReferences, hasAudioReferences }, modelMetadataForConfig(config, config.model)) : "");
     const hasImageReferences = hasImageContent || mentionReferences.some((reference) => reference.active && reference.kind === "image") || connectedNodes.some((item) => isCanvasImageNodeType(item.type));
     const imageReferenceError = mode === "image" && !node.metadata?.workflowRef ? imageModelCapabilityError(modelMetadataForConfig(config, config.model, "image"), { hasReferences: hasImageReferences, panorama: isPanorama }) : "";
@@ -89,6 +92,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const billingModel = workflowRef
         ? `workflow:${workflowRef.scope}:${workflowRef.channelId}:${workflowRef.kind}:${workflowRef.workflowId}`
         : config.model;
+    const sourceVideos = videoTranslation ? readVideoBillingInput("").referenceVideos : undefined;
+    const sourceDurationMs = sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
     const credits = requestCreditCost({
         channelMode: config.channelMode,
         modelCosts,
@@ -98,11 +103,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         count: mode === "image" ? config.count : 1,
         requestCount: mode === "image" ? config.count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
+        sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
         inputImageCount: Number(hasVideoImageReferences),
         templateInputImageCount: () => estimateCanvasVideoInputImages({ ...config, videoReferenceMode: node.metadata?.videoReferenceMode }, readVideoBillingInput(prompt)),
     });
     const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, billingModel, config.vquality) : undefined;
     const actualBilling = billingRate?.billingMode === "fal_actual";
+    const sourceBilling = billingRate?.billingRule === "fal_actual_source_video";
 
     useEffect(() => {
         setPrompt(sourcePrompt);
@@ -114,10 +121,12 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     };
 
     const isGeminiUpscale = mode === "video" && geminiVideoOperation(config.model, channelProtocolForConfig(config)) === "upscale";
-    const canSubmit = (isGeminiUpscale && hasVideoReferences) || node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (mode !== "text" && Boolean(node.metadata?.workflowRef)) || (mode === "video" && isAutoDLConfig(config) && getAutoDLCapabilities(autodlWorkflow)?.promptRequired === false) || (isPanorama && (hasImageContent || mentionReferences.length > 0));
+    const canSubmit = node.metadata?.status === "stopped" || (videoTranslation
+        ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage)
+        : (isGeminiUpscale && hasVideoReferences) || Boolean(prompt.trim()) || (mode !== "text" && Boolean(node.metadata?.workflowRef)) || (mode === "video" && isAutoDLConfig(config) && getAutoDLCapabilities(autodlWorkflow)?.promptRequired === false) || (isPanorama && (hasImageContent || mentionReferences.length > 0)));
 
     const submit = () => {
-        const text = prompt.trim();
+        const text = videoTranslation ? "" : prompt.trim();
         if (!canSubmit || generating || isStopping || modelError) return;
         onGenerate(node.id, mode, text);
     };
@@ -132,7 +141,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
             onWheel={(event) => event.stopPropagation()}
         >
             <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} movableIds={movableReferenceIds} onMove={onMoveReference} onStartSelection={onStartReferenceSelection} />
-            <CanvasPromptChipInput
+            {videoTranslation ? <div className="px-3 py-2 text-sm" style={{ color: theme.node.muted }}>连接一段原视频并选择目标语言。</div> : <CanvasPromptChipInput
                 value={isGeminiUpscale ? "" : prompt}
                 readOnly={isGeminiUpscale}
                 references={mentionReferences}
@@ -141,14 +150,16 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 className="thin-scrollbar h-32 w-full resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
                 style={{ background: "transparent", color: theme.node.text }}
                 placeholder={isGeminiUpscale ? "视频超分无需提示词，请连接原视频并选择目标分辨率" : isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
-            />
+            />}
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
+                    {videoTranslation ? null : <>
                     <Tooltip title="放大编辑">
                         <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={() => setExpanded(true)} aria-label="放大编辑" />
                     </Tooltip>
                     <CanvasPromptLibrary onSelect={updatePrompt} />
+                    </>}
                     {mode === "image" ? (
                         <>
                             <ModelPicker className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.imageChannelId} workflowRef={node.metadata?.workflowRef} onWorkflowChange={(workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="image" hasImageReferences={hasImageReferences} panorama={isPanorama} onMissingConfig={() => openConfigDialog(true)} />
@@ -177,7 +188,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                    {mode === "video" || (mode === "image" && !isPanorama) ? (
+                    {(mode === "video" && !videoTranslation) || (mode === "image" && !isPanorama) ? (
                         <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="!h-10 !min-w-[92px] !justify-start !rounded-full !px-3" />
                     ) : null}
                 <Button
@@ -200,9 +211,9 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 </Button>
                 </div>
             </div>
-            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {modelError ? <div className="mt-1 text-xs text-red-500">{modelError}</div> : null}
-            <Modal title="编辑提示词" open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
+            <Modal title="编辑提示词" open={expanded && !videoTranslation} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
                     <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} movableIds={movableReferenceIds} onMove={onMoveReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
                     <CanvasPromptChipInput
@@ -242,6 +253,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         audioChannelId,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
         size: isPanoramaNodeType(node.type) ? PANORAMA_IMAGE_SIZE : node.metadata?.size || (mode === "video" ? globalConfig.videoSize || defaultConfig.videoSize : globalConfig.size || defaultConfig.size),
+        videoTargetLanguage: node.metadata?.videoTargetLanguage ?? globalConfig.videoTargetLanguage,
         videoSeconds: isAutoDLConfig({ ...globalConfig, activeChannelId, videoChannelId }, node.metadata?.model || defaultModel) ? node.metadata?.seconds ?? globalConfig.videoSeconds : node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
         videoEditing: node.metadata?.videoEditing,

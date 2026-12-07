@@ -24,6 +24,7 @@ type OfficialPriceRow struct {
 	Resolution              string   `json:"resolution"`
 	USD                     *float64 `json:"usd,omitempty"`
 	InputImageUSD           *float64 `json:"inputImageUsd,omitempty"`
+	BillingRule             string   `json:"billingRule,omitempty"`
 	BillingMode             string   `json:"billingMode,omitempty"`
 	InputTokenUSDPerMillion *float64 `json:"inputTokenUsdPerMillion,omitempty"`
 	Unit                    string   `json:"unit"`
@@ -53,6 +54,7 @@ var grokLiteImagePricePattern = regexp.MustCompile(`(?i)^Priced per second of ou
 var grokLiteTextPricePattern = regexp.MustCompile(`(?i)^Priced per second of output video, by resolution:\s*480p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*720p at \$([0-9]+(?:\.[0-9]+)?)/sec,\s*1080p at \$([0-9]+(?:\.[0-9]+)?)/sec\.(?:\s*A ([0-9]+(?:\.[0-9]+)?)-second 480p clip costs \$([0-9]+(?:\.[0-9]+)?);\s*720p costs \$([0-9]+(?:\.[0-9]+)?);\s*1080p costs \$([0-9]+(?:\.[0-9]+)?)\.)?$`)
 var inputImagePricePattern = regexp.MustCompile(`(?i)(?:input|reference)\s+images?|(?:per|each)\s+image`)
 var geminiActualPricePattern = regexp.MustCompile(`(?i)^Billing is calculated per second of output video, by resolution\. For 360p, your request will cost \$([0-9]+(?:\.[0-9]+)?) per second; for 720p, \$([0-9]+(?:\.[0-9]+)?) per second; for 1080p, \$([0-9]+(?:\.[0-9]+)?) per second; and for 4K, \$([0-9]+(?:\.[0-9]+)?) per second\. Native audio is included, and the input images are not billed\. A ([0-9]+(?:\.[0-9]+)?)-second 720p clip costs about \$([0-9]+(?:\.[0-9]+)?), and the same clip at 1080p costs about \$([0-9]+(?:\.[0-9]+)?)\. You will also be charged for input tokens at a rate of \$([0-9]+(?:\.[0-9]+)?) per million tokens \(tokens of text / image / video\)\.$`)
+var seedTranslationMinutePricePattern = regexp.MustCompile(`(?i)^Video translation costs \$([0-9]+(?:\.[0-9]+)?) per minute\. A 1-minute video costs \$([0-9]+(?:\.[0-9]+)?)\.$`)
 var complexPricePattern = regexp.MustCompile(`(?i)token|megapixel|/mp\b|gpu|compute|discount|promotion|\boff\b|regular rates|resume|additional|extra|input video|reference token|with audio|without audio|audio enabled|voice control|double|draft|november|october|december|\bnov\b|\bdec\b`)
 
 func validPricingMultiplier(value float64) bool {
@@ -278,6 +280,9 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 	if api.Price == nil || api.Currency != "USD" || api.Price != nil && (!validOfficialPrice(*api.Price) || page.Price == nil || !validOfficialPrice(*page.Price)) {
 		return manual("缺少有效 USD 官方单价，保留原价")
 	}
+	if IsSeedAudioVideoTranslation(name) {
+		return seedTranslationPriceProposal(row, capability, api, page)
+	}
 	if math.Abs(*api.Price-*page.Price) > 0.0000001 {
 		return manual("官方接口与公开页面基础价不同，需人工核对优惠或账号专属价格")
 	}
@@ -387,6 +392,40 @@ func officialPriceProposal(name, capability, defaultResolution string, api falUn
 		results = append(results, OfficialPriceRow{Model: name, Resolution: key, USD: &price, InputImageUSD: row.InputImageUSD, Unit: row.Unit, CanApply: true, Source: source, Details: page.Details})
 	}
 	return results
+}
+
+// The published minute rate is converted to a source-second reserve estimate.
+// The final charge always comes from the complete Fal request bill.
+func seedTranslationPriceProposal(row OfficialPriceRow, capability string, api falUnitPrice, page falPricePage) []OfficialPriceRow {
+	manual := func(reason string) []OfficialPriceRow { row.Reason = reason; return []OfficialPriceRow{row} }
+	text := strings.Join(strings.Fields(strings.ReplaceAll(page.Details, "*", "")), " ")
+	match := seedTranslationMinutePricePattern.FindStringSubmatch(text)
+	if capability != "" && capability != "video" || match == nil {
+		return manual("无法完整核对该端点的源视频计费说明，保留原价")
+	}
+	pricePerMinute, priceErr := strconv.ParseFloat(match[1], 64)
+	example, exampleErr := strconv.ParseFloat(match[2], 64)
+	if priceErr != nil || exampleErr != nil || !validOfficialPrice(pricePerMinute) || pricePerMinute <= 0 || math.Abs(example-pricePerMinute) > .0000001 {
+		return manual("官方分钟价与示例不一致，保留原价")
+	}
+	if !isFalVideoMinuteUnit(api.Unit) || !isFalVideoMinuteUnit(page.Unit) ||
+		math.Abs(*api.Price-pricePerMinute) > .0000001 || math.Abs(*page.Price-pricePerMinute) > .0000001 {
+		return manual("官方接口、页面和分钟计费说明无法对应，保留原价")
+	}
+	pricePerSecond := pricePerMinute / 60
+	row.USD, row.Unit, row.CanApply = &pricePerSecond, "seconds", true
+	row.BillingRule, row.BillingMode = model.BillingRuleFalActualSourceVideo, model.BillingRuleFalActual
+	row.Details = "官方分钟价折算为源视频秒价。按服务端核验的源视频时长预扣，完成后按官方完整账单 × 售价倍率结算，多退少补。\n\n" + page.Details
+	return []OfficialPriceRow{row}
+}
+
+func isFalVideoMinuteUnit(unit string) bool {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "minute", "minutes", "video_minute", "video_minutes":
+		return true
+	default:
+		return false
+	}
 }
 
 // These rates reserve an estimate only. Final charges come from the verified Fal bill.

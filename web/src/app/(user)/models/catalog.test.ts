@@ -134,3 +134,20 @@ test("catalog displays default reserve only when the official-bill rule can use 
     assert.deepEqual(rows.find((row) => row.id === "movie")?.prices, [{ label: "720", credits: 12 }]);
     assert.deepEqual(rows.find((row) => row.id === gemini)?.prices, [{ label: "默认", credits: 14 }, { label: "720", credits: 16 }]);
 });
+
+test("catalog exposes a single source video reserve and the saved settlement multiplier", () => {
+    const s = fixture();
+    const id = "bytedance/seed-audio-1.5/video-translation";
+    s.channels[0].protocol = "fal";
+    s.channels[0].models = [id];
+    s.channels[0].modelMetadata = { [id]: { generation_contract: { version: 1, status: "ready" } } };
+    assert.equal(buildModelCatalog(s)[0].status, "pending");
+    const rate = { model: id, credits: 2.25, billingRule: "fal_actual_source_video" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5 };
+    s.modelCosts = [rate, { ...rate, resolution: "1080p", credits: 20 }];
+    const [model] = buildModelCatalog(s);
+    assert.equal(model.status, "ready");
+    assert.equal(model.type, "视频翻译");
+    assert.equal(model.priceUnit, "点 / 源视频秒");
+    assert.equal(model.billingMultiplier, 1.5);
+    assert.deepEqual(model.prices, [{ label: "统一秒价", credits: 2.25 }]);
+});

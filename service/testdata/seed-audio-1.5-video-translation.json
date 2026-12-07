@@ -1,0 +1,165 @@
+{
+  "info": {
+    "x-fal-metadata": {
+      "category": "video-to-video"
+    }
+  },
+  "paths": {
+    "/bytedance/seed-audio-1.5/video-translation": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeedAudio15VideoTranslationInput"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "SeedAudio15VideoTranslationInput": {
+        "properties": {
+          "glossaries": {
+            "items": {
+              "$ref": "#/components/schemas/SeedAudio15Glossary"
+            },
+            "type": "array"
+          },
+          "target_language": {
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko",
+              "de",
+              "fr",
+              "pt-BR",
+              "th",
+              "id",
+              "vi",
+              "ms",
+              "fil",
+              "it",
+              "ru",
+              "nl",
+              "pl",
+              "tr",
+              "sv",
+              "es-ES",
+              "es-MX",
+              "ar",
+              "pt-PT",
+              "fi",
+              "da",
+              "no",
+              "cs",
+              "hu",
+              "el",
+              "ro",
+              "hi"
+            ],
+            "type": "string"
+          },
+          "sample_rate": {
+            "anyOf": [
+              {
+                "enum": [
+                  8000,
+                  16000,
+                  24000,
+                  32000,
+                  44100,
+                  48000
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enable_safety_checker": {
+            "default": true,
+            "type": "boolean"
+          },
+          "video_url": {
+            "type": "string"
+          },
+          "subtitle_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dialogue_enhancement": {
+            "default": "off",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "type": "string"
+          },
+          "output_format": {
+            "default": "mp3",
+            "enum": [
+              "wav",
+              "mp3",
+              "pcm",
+              "ogg_opus"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_url",
+          "target_language"
+        ],
+        "x-fal-order-properties": [
+          "video_url",
+          "target_language",
+          "subtitle_url",
+          "glossaries",
+          "dialogue_enhancement",
+          "output_format",
+          "sample_rate",
+          "enable_safety_checker"
+        ],
+        "type": "object"
+      },
+      "SeedAudio15Glossary": {
+        "properties": {
+          "target": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "source": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "x-fal-order-properties": [
+          "source",
+          "target"
+        ],
+        "type": "object"
+      }
+    }
+  }
+}

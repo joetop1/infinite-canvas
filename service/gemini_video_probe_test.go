@@ -73,7 +73,7 @@ func TestGeminiVideoDownloadIsBoundedAndCleansTemporaryFile(t *testing.T) {
 			}
 			return &http.Response{StatusCode: tc.status, ContentLength: tc.declared, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(strings.Repeat("v", tc.size)))}, nil
 		})}
-		path, cleanup, err := downloadGeminiVideo(context.Background(), client, "https://example.com/video", 4)
+		path, cleanup, err := downloadVideoForProbe(context.Background(), client, "https://example.com/video", 4)
 		if (err != nil) != tc.wantErr {
 			t.Fatalf("%+v err=%v", tc, err)
 		}
@@ -88,12 +88,12 @@ func TestGeminiVideoDownloadIsBoundedAndCleansTemporaryFile(t *testing.T) {
 		}
 	}
 	for _, value := range []string{"file:///etc/passwd", "data:video/mp4;base64,AAA", "https://user:secret@example.com/source"} {
-		if _, _, err := downloadGeminiVideo(context.Background(), &http.Client{}, value, 4); err == nil {
+		if _, _, err := downloadVideoForProbe(context.Background(), &http.Client{}, value, 4); err == nil {
 			t.Fatal("unsafe URL accepted")
 		}
 	}
 	// The production client must reject localhost before making any connection.
-	if _, _, err := downloadGeminiVideo(context.Background(), SafeProxyHTTPClient(), "http://127.0.0.1/video", 4); err == nil {
+	if _, _, err := downloadVideoForProbe(context.Background(), SafeProxyHTTPClient(), "http://127.0.0.1/video", 4); err == nil {
 		t.Fatal("local network URL accepted")
 	}
 }

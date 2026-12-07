@@ -2,10 +2,11 @@
 
 import { geminiVideoHint, geminiVideoOperation, geminiVideoRatio, geminiVideoSettingsContract } from "@/lib/gemini-omni-video";
 
+import { isSeedAudioVideoTranslation, seedAudioTranslationHint, seedAudioTranslationLanguages } from "@/lib/seed-audio-video-translation";
 import { modelMetadataForConfig, type MediaContract } from "@/lib/openrouter-catalog";
 
 import { useEffect, type CSSProperties, type ReactNode } from "react";
-import { Input, Slider, Switch } from "antd";
+import { Input, Select, Slider, Switch } from "antd";
 
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { useAutoDLWorkflow } from "@/hooks/use-autodl-workflow";
@@ -42,7 +43,7 @@ const defaultDurationOptions = durationRange(1, 15);
 type VideoSettingsPanelProps = {
     config: AiConfig;
     modelName?: string;
-    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark", value: string) => void;
+    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "videoTargetLanguage", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
@@ -55,7 +56,19 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
     const autodl = isAutoDLConfig(config, model);
     const { data: workflow } = useAutoDLWorkflow(config, model);
     const contract = modelMetadataForConfig(config, model)?.generation_contract;
-    const gemini = geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
+    const protocol = channelProtocolForConfig({ ...config, model, videoModel: model });
+    if (isSeedAudioVideoTranslation(model, protocol)) return (
+        <ImageSettingsTheme theme={theme}>
+            <div className={className} onMouseDown={(event) => event.stopPropagation()}>
+                {showTitle ? <div className="text-lg font-semibold">视频翻译</div> : null}
+                {visualOnly ? null : <SettingGroup title="目标语言" color={theme.node.muted}>
+                    <Select aria-label="目标语言" className="w-full" value={config.videoTargetLanguage || undefined} placeholder="选择目标语言" options={seedAudioTranslationLanguages} onChange={(value) => onConfigChange("videoTargetLanguage", value)} />
+                </SettingGroup>}
+                <div className="text-xs leading-5" style={{ color: theme.node.muted }}>{seedAudioTranslationHint}</div>
+            </div>
+        </ImageSettingsTheme>
+    );
+    const gemini = geminiVideoOperation(model, protocol);
     if (gemini) return <><ContractVideoSettings config={config} contract={geminiVideoSettingsContract(gemini)} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} visualOnly={visualOnly} /><div className="text-xs leading-5" style={{ color: theme.node.muted }}>{geminiVideoHint(gemini)}</div></>;
     if (contract?.status === "ready") return <ContractVideoSettings config={config} contract={contract} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} visualOnly={visualOnly} />;
     if (isAPIMartKlingV26Config(config, modelName || config.model || config.videoModel) || isAPIMartKlingV3Config(config, modelName || config.model || config.videoModel) || isKIEKlingV3Config(config, modelName || config.model || config.videoModel)) {

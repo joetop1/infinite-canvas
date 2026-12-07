@@ -159,6 +159,10 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		failAIChannelSelect(w, err, "AI 接口请求失败")
 		return
 	}
+	if service.IsSeedAudioVideoTranslation(parseDirectModelSpec(modelName).ModelPath) {
+		Fail(w, "请通过视频任务接口使用 Seed Audio 视频翻译")
+		return
+	}
 	nanoEdit := service.IsFalNanoBanana21Edit(channel, modelName)
 	if nanoEdit && (path != "/images/edits" || strings.TrimSpace(channel.ParameterTranslation) != "") {
 		Fail(w, "请通过已适配的 Fal 图片编辑接口使用 Nano Banana 2.1 Edit，并添加参考图片")

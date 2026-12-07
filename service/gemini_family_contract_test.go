@@ -27,6 +27,11 @@ func geminiFixtureContract(t *testing.T, mode, name string) (*mediaContractEntry
 		t.Fatal(err)
 	}
 	data = bytes.ReplaceAll(data, []byte(prefix+mode), []byte(name))
+	return providerContractFixture(t, name, data)
+}
+
+func providerContractFixture(t *testing.T, name string, data []byte) (*mediaContractEntry, model.ModelChannel) {
+	t.Helper()
 	previous := safeProxyHTTPClient
 	safeProxyHTTPClient = &http.Client{Transport: geminiContractFixtureTransport(func(request *http.Request) (*http.Response, error) {
 		if request.Method != http.MethodGet || request.URL.Host != "fal.ai" || request.URL.Query().Get("endpoint_id") != name {

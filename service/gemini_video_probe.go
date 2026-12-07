@@ -20,7 +20,7 @@ type geminiVideoMetadata struct {
 	Width, Height int
 }
 
-var geminiProbeSlots = make(chan struct{}, 2)
+var videoProbeSlots = make(chan struct{}, 2)
 
 // The final provider URLs are checked inside the durable submission callback,
 // after staging and reservation, and before any model request is sent.
@@ -82,14 +82,14 @@ func validateGeminiVideoInputsWithProbe(ctx context.Context, name string, input 
 
 func probeGeminiVideo(ctx context.Context, value string) (geminiVideoMetadata, error) {
 	select {
-	case geminiProbeSlots <- struct{}{}:
-		defer func() { <-geminiProbeSlots }()
+	case videoProbeSlots <- struct{}{}:
+		defer func() { <-videoProbeSlots }()
 	default:
 		return geminiVideoMetadata{}, fmt.Errorf("视频核验繁忙，请稍后重试")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	file, cleanup, err := downloadGeminiVideo(ctx, SafeProxyHTTPClient(), value, 200<<20)
+	file, cleanup, err := downloadVideoForProbe(ctx, SafeProxyHTTPClient(), value, 200<<20)
 	if err != nil {
 		return geminiVideoMetadata{}, err
 	}
@@ -121,7 +121,7 @@ func probeGeminiVideo(ctx context.Context, value string) (geminiVideoMetadata, e
 
 // ffprobe only sees a local bounded file; remote addresses always use the SSRF
 // protected client, including redirects. No credentials are sent to media hosts.
-func downloadGeminiVideo(ctx context.Context, client *http.Client, value string, limit int64) (string, func(), error) {
+func downloadVideoForProbe(ctx context.Context, client *http.Client, value string, limit int64) (string, func(), error) {
 	u, err := url.Parse(value)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return "", nil, fmt.Errorf("视频必须使用可匿名读取的网络直链")
@@ -138,7 +138,7 @@ func downloadGeminiVideo(ctx context.Context, client *http.Client, value string,
 	if response.StatusCode != http.StatusOK || response.ContentLength > limit || strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/html") {
 		return "", nil, fmt.Errorf("源视频不可下载或超过 200MB，尚未调用模型")
 	}
-	file, err := os.CreateTemp("", "canvas-gemini-probe-*")
+	file, err := os.CreateTemp("", "canvas-video-probe-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("无法创建视频核验临时文件")
 	}

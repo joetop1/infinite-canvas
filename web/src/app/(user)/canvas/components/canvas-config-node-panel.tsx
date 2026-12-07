@@ -1,5 +1,7 @@
 "use client";
 
+import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/lib/seed-audio-video-translation";
+import type { ReferenceVideo } from "@/types/media";
 import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 
 import type { CSSProperties } from "react";
@@ -25,7 +27,7 @@ type CanvasConfigNodePanelProps = {
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
-    readVideoBillingInput: (prompt: string) => VideoBillingInput;
+    readVideoBillingInput: (prompt: string) => VideoBillingInput & { referenceVideos: ReferenceVideo[] };
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onGenerate: (nodeId: string) => void;
     onComposerToggle: () => void;
@@ -38,7 +40,10 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = node.metadata?.generationMode || "image";
     const config = buildNodeConfig(globalConfig, node, mode);
+    const videoTranslation = mode === "video" && !node.metadata?.workflowRef && isSeedAudioVideoTranslation(config.model, channelProtocolForConfig(config));
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const sourceVideos = videoTranslation ? readVideoBillingInput("").referenceVideos : undefined;
+    const sourceDurationMs = sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
     const credits = requestCreditCost({
         channelMode: config.channelMode,
         modelCosts,
@@ -48,15 +53,17 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
         count: mode === "image" ? count : 1,
         requestCount: mode === "image" ? count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
+        sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
         inputImageCount: Number(inputSummary.imageCount > 0 || Boolean(node.metadata?.firstFrameNodeId)),
         templateInputImageCount: () => estimateCanvasVideoInputImages({ ...config, videoReferenceMode: node.metadata?.videoReferenceMode }, readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "")),
     });
     const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, config.model, config.vquality) : undefined;
     const actualBilling = billingRate?.billingMode === "fal_actual";
+    const sourceBilling = billingRate?.billingRule === "fal_actual_source_video";
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
-    const canGenerate = (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
+    const canGenerate = videoTranslation ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage) : (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
     const falTextVideoBlocked = mode === "video" && !node.metadata?.workflowRef && inputSummary.imageCount > 0 && isFalTextToVideoModel(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }));
 
     return (
@@ -112,6 +119,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             </div>
 
             <div className="mb-2 flex flex-wrap gap-1.5">
+                {videoTranslation ? <InputChip label="原视频" value={`${sourceVideos?.length || 0} 个`} style={chipStyle} /> : <>
                 <InputChip label="提示词" value={`${inputSummary.textCount} 个`} style={chipStyle} />
                 <InputChip label="参考图" value={`${inputSummary.imageCount} 张`} style={chipStyle} />
                 <InputChip label="参考视频" value={`${inputSummary.videoCount} 个`} style={chipStyle} />
@@ -120,9 +128,10 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                     <Settings2 className="size-3.5" />
                     组装提示词
                 </button>
+                </>}
             </div>
 
-            <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${mode === "image" || mode === "video" ? "grid-cols-[minmax(0,1fr)_148px_92px]" : mode === "audio" ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
+            <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${mode === "image" || (mode === "video" && !videoTranslation) ? "grid-cols-[minmax(0,1fr)_148px_92px]" : mode === "audio" || videoTranslation ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
                 <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} channelId={modelChannelId(config, mode)} workflowRef={node.metadata?.workflowRef} onWorkflowChange={mode === "text" ? undefined : (workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability={mode} hasImageReferences={(mode === "video" || mode === "image") && inputSummary.imageCount > 0} hasVideoReferences={mode === "video" && inputSummary.videoCount > 0} hasAudioReferences={mode === "video" && inputSummary.audioCount > 0} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
@@ -131,7 +140,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                 ) : mode === "audio" ? (
                     <CanvasAudioSettingsPopover config={config} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                 ) : null}
-                {mode === "image" || mode === "video" ? (
+                {mode === "image" || (mode === "video" && !videoTranslation) ? (
                     <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" />
                 ) : null}
             </div>
@@ -151,7 +160,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                     <span>开始生成</span>
                 </span>
             </Button>
-            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {falTextVideoBlocked ? <div className="mt-1 text-xs text-red-500">当前文生视频模型不支持参考图，已阻止生成；请改选图生视频或参考图生视频模型。</div> : null}
         </div>
     );
@@ -184,6 +193,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         audioChannelId,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
         size: node.metadata?.size || (mode === "video" ? globalConfig.videoSize || defaultConfig.videoSize : globalConfig.size || defaultConfig.size),
+        videoTargetLanguage: node.metadata?.videoTargetLanguage ?? globalConfig.videoTargetLanguage,
         videoSeconds: isAutoDLConfig({ ...globalConfig, activeChannelId, videoChannelId }, node.metadata?.model || defaultModel) ? node.metadata?.seconds ?? globalConfig.videoSeconds : node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
         videoMode: node.metadata?.mode || globalConfig.videoMode || defaultConfig.videoMode,

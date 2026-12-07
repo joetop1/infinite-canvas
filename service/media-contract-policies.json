@@ -1,4 +1,11 @@
 {
+  "bytedance/seed-audio-1.5/video-translation": {
+    "nativeAudio": true,
+    "maxReferences": 1,
+    "referenceMinSeconds": 4,
+    "referenceMaxSeconds": 360,
+    "referenceTotalSeconds": 360
+  },
   "minimax/h3-max/reference-to-video": {
     "nativeAudio": true,
     "maxReferences": 12,

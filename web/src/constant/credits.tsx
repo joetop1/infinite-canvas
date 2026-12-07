@@ -1,5 +1,6 @@
 import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 import { isNanoBanana21Edit } from "@/lib/image-model-capabilities";
+import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { supportsVideoFrameReferences } from "@/lib/video-model-capabilities";
 import { omniReferenceLimits } from "@/lib/video-reference-mode";
@@ -69,6 +70,7 @@ type CreditEstimateOptions = {
     count?: string | number;
     requestCount?: string | number;
     seconds?: string | number;
+    sourceVideoSeconds?: number;
     inputImageCount?: number;
     templateInputImageCount?: number | (() => number);
 };
@@ -76,6 +78,7 @@ type CreditEstimateOptions = {
 export function requestCreditCost(options: CreditEstimateOptions) {
     if (options.channelMode !== "remote") return 0;
     const rule = configuredBillingRule(options.modelCosts?.filter((item) => item.model === options.model) || []);
+    if (isSeedAudioVideoTranslation(options.model) && rule !== "fal_actual_source_video") return null;
     const rate = modelCreditRate(options.modelCosts, options.model, rule === "per_image" ? options.imageResolution ?? options.resolution : options.resolution);
     const seconds = Number(options.seconds);
     if (rule) {
@@ -89,7 +92,8 @@ export function requestCreditCost(options: CreditEstimateOptions) {
             const count = Number.isFinite(quantity) ? Math.max(1, Math.min(15, quantity)) : 1;
             return round(rate.credits * count);
         }
-        const duration = rule === "fal_actual" && geminiVideoUsesSourceDuration(options.model) ? 15 : seconds;
+        const duration = rule === "fal_actual_source_video" ? Number(options.sourceVideoSeconds)
+            : rule === "fal_actual" && geminiVideoUsesSourceDuration(options.model) ? 15 : seconds;
         if (!Number.isFinite(duration) || duration <= 0) return null;
         if (rule !== "per_second_plus_input_image") return round(rate.credits * duration);
         const images = typeof options.templateInputImageCount === "function" ? options.templateInputImageCount() : options.templateInputImageCount ?? options.inputImageCount ?? 0;

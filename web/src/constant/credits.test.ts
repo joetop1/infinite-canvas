@@ -99,3 +99,15 @@ test("new official-bill endpoints use exact saved tiers once configured", () => 
         assert.equal(requestCreditCost({ ...options, model, modelCosts: [defaultRate], resolution, seconds: 4 }), null);
     }
 });
+
+test("source video estimate uses measured clip length instead of generation defaults", () => {
+    const model = "bytedance/seed-audio-1.5/video-translation";
+    const rate = { model, credits: 2.25, billingRule: "fal_actual_source_video" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5 };
+    const modelCosts = [rate, { ...rate, resolution: "720", credits: 32 }];
+    const estimate = { ...options, model, modelCosts, seconds: 5 };
+    assert.equal(requestCreditCost(estimate), null);
+    assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: 60 }), 135);
+    assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: 4.2 }), 9.45);
+    assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: -1 }), null);
+    assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: 60, modelCosts: [{ model, credits: 2.25 }] }), null);
+});

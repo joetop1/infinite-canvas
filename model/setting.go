@@ -94,6 +94,7 @@ const (
 	BillingRulePerSecondByResolution   = "per_second_by_resolution"
 	BillingRulePerSecondPlusInputImage = "per_second_plus_input_image"
 	BillingRuleFalActual               = "fal_actual"
+	BillingRuleFalActualSourceVideo    = "fal_actual_source_video"
 )
 
 // ModelCost 模型算力点配置。
