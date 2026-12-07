@@ -428,7 +428,9 @@ func geminiFamilyActualPriceProposal(row OfficialPriceRow, capability, defaultRe
 	}
 	text := strings.Join(strings.Fields(strings.ReplaceAll(page.Details, "*", "")), " ")
 	match := pattern.FindStringSubmatch(text)
-	if capability != "video" || match == nil {
+	// The reviewed endpoint IDs above are video endpoints even when the
+	// channel has no explicit capability, such as a newly added upscale model.
+	if (capability != "" && capability != "video") || match == nil {
 		return manual("无法完整核对该端点的视频及附加费用说明，保留原价")
 	}
 	values := make([]float64, len(match)-1)

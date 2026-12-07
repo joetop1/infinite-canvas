@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.8.5-custom.15
+
++ [修复] 渠道未手动设置模型能力时，已审核的 Gemini Omni Flash 1.2 视频端点仍可校验和同步官方分档价格。
+
 ## v0.8.5-custom.14
 
 + [修复] 后台手动配置 Gemini Omni Flash 1.2 超分价格时，按该端点的目标分辨率提供 720p、1080p 和 4K。

@@ -175,3 +175,27 @@ func TestOfficialPriceGeminiFamilyPageKeepsSiblingDescriptionsSeparate(t *testin
 		}
 	}
 }
+
+func TestOfficialPricesGeminiFamilyWithoutConfiguredCapability(t *testing.T) {
+	for _, fixture := range geminiFamilyPriceFixtures() {
+		t.Run(fixture.mode, func(t *testing.T) {
+			name := "google/gemini-omni-flash/v1.2/" + fixture.mode
+			api := falUnitPrice{Price: pricePointer(.0273), Currency: "USD", Unit: "seconds"}
+			page := falPricePage{Details: fixture.details, Unit: "seconds", Price: pricePointer(.0273)}
+			rows := officialPriceProposal(name, "", "", api, page)
+			if len(rows) != len(fixture.expected) || rows[0].CanApply {
+				t.Fatalf("expected explicitly priced tiers and an unconfirmed default: %#v", rows)
+			}
+			for _, row := range rows[1:] {
+				want, ok := fixture.expected[row.Resolution]
+				if !ok || !row.CanApply || row.BillingMode != "fal_actual" || row.USD == nil || *row.USD != want {
+					t.Fatalf("unexpected pricing tier without an explicit capability: %#v", row)
+				}
+			}
+			rows = officialPriceProposal(name, "image", "", api, page)
+			if len(rows) != 1 || rows[0].CanApply {
+				t.Fatalf("conflicting capability must require review: %#v", rows)
+			}
+		})
+	}
+}
