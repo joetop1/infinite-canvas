@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.8.5-custom.14
+
++ [修复] 后台手动配置 Gemini Omni Flash 1.2 超分价格时，按该端点的目标分辨率提供 720p、1080p 和 4K。
+
 ## v0.8.5-custom.13
 
 + [新增] 接入 Nano Banana 2.1 Edit 的参考图编辑，支持 1K、2K 和 4K 输出，并补充中文模型介绍。

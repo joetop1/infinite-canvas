@@ -19,6 +19,7 @@ import { normalizeRechargeSettings } from "@/services/api/recharge";
 import { HomepageSettingsFields } from "./components/homepage-settings-fields";
 import { ChannelModelSelectorModal } from "@/components/channel-model-selector-modal";
 import { videoResolutionOptions } from "@/components/video-settings-panel";
+import { geminiVideoOperation, geminiVideoResolutions } from "@/lib/gemini-omni-video";
 import type { WorkflowChannelSettings } from "@/components/workflow/workflow-channel-pane";
 import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
 import { isWorkflowProtocol, modelChannelApiKeyUrls, modelChannelDefaultBaseUrls, modelChannelProtocolOptions } from "@/lib/model-channel";
@@ -583,7 +584,8 @@ export default function AdminSettingsPage() {
                                                                 className="!w-32"
                                                                 placeholder="选择分辨率"
                                                                 value={item.resolution || undefined}
-                                                                options={videoResolutionOptions.map((option) => ({ ...option, disabled: option.value !== item.resolution && modelCosts.some((cost) => cost.model === item.model && cost.resolution === option.value) }))}
+                                                                options={modelPriceResolutionOptions(item.model).map((option) => ({ ...option, disabled: option.value !== item.resolution && modelCosts.some((cost) => cost.model === item.model && cost.resolution === option.value) }))}
+                                                                labelRender={({ label, value }) => label ?? videoResolutionOptions.find((option) => option.value === value)?.label ?? value}
                                                                 onChange={(resolution) => setModelCost(form, setModelCosts, item.model, item.credits, resolution, item.resolution)}
                                                             />
                                                             <Button danger type="text" icon={<DeleteOutlined />} onClick={() => removeModelCost(form, setModelCosts, item.model, item.resolution)} />
@@ -591,7 +593,7 @@ export default function AdminSettingsPage() {
                                                     ) : item.kind === "add" ? (
                                                         <div className="flex items-center gap-2">
                                                             <span>└─</span>
-                                                            <Button type="link" className="!px-0" icon={<PlusOutlined />} disabled={videoResolutionOptions.every((option) => modelCosts.some((cost) => cost.model === item.model && cost.resolution === option.value))} onClick={() => addModelResolutionCost(form, setModelCosts, item.model)}>
+                                                            <Button type="link" className="!px-0" icon={<PlusOutlined />} disabled={modelPriceResolutionOptions(item.model).every((option) => modelCosts.some((cost) => cost.model === item.model && cost.resolution === option.value))} onClick={() => addModelResolutionCost(form, setModelCosts, item.model)}>
                                                                 添加分辨率
                                                             </Button>
                                                         </div>
@@ -1369,9 +1371,17 @@ function setModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => voi
     setModelCosts(next);
 }
 
+function modelPriceResolutionOptions(model: string) {
+    if (geminiVideoOperation(model) !== "upscale") return videoResolutionOptions;
+    return geminiVideoResolutions("upscale").map((resolution) => ({
+        value: resolution.replace(/p$/, ""),
+        label: resolution === "4k" ? "4K" : resolution,
+    }));
+}
+
 function addModelResolutionCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string) {
     const current = (form.getFieldValue(["public", "modelChannel", "modelCosts"]) || []) as AdminModelCost[];
-    const resolution = videoResolutionOptions.find((option) => !current.some((item) => item.model === model && item.resolution === option.value))?.value;
+    const resolution = modelPriceResolutionOptions(model).find((option) => !current.some((item) => item.model === model && item.resolution === option.value))?.value;
     if (resolution) setModelCost(form, setModelCosts, model, 0, resolution);
 }
 
