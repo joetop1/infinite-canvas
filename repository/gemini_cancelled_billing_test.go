@@ -230,3 +230,33 @@ func TestCancelledGeminiRetainNeedsAuthoritativeRequestID(t *testing.T) {
 		t.Fatalf("unknown submission became billable: %+v %v", due, err)
 	}
 }
+
+func TestCancelledExplicitFalSubmissionRemainsSettleable(t *testing.T) {
+	db := videoBillingTestDB(t)
+	task := cancelledGeminiBillingFixture(t, db)
+	task.Model = "fal-ai/new-video-model"
+	task.BillingChannelFingerprint = "verified-channel"
+	if err := db.Save(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	if retained, err := RetainCancelledFalSubmission(task.UserID, task.ID, task.RequestFingerprint, "other-model", "provider-request", "", billingTestNow); err != nil || retained {
+		t.Fatalf("mismatched model retained: %v %v", retained, err)
+	}
+	if retained, err := RetainCancelledFalSubmission(task.UserID, task.ID, task.RequestFingerprint, task.Model, "provider-request", "", billingTestNow); err != nil || !retained {
+		t.Fatalf("accepted request not retained: %v %v", retained, err)
+	}
+	if refunded, err := RefundCancelledFalBeforeSubmit(task.UserID, task.ID, task.RequestFingerprint, task.Model, billingTestNow); err != nil || refunded {
+		t.Fatalf("accepted request was refunded: %v %v", refunded, err)
+	}
+	if err := db.First(&task, "id = ?", task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if task.BillingStatus != "pending" || task.UpstreamTaskID != "provider-request" || task.Status != "cancelled" {
+		t.Fatalf("accepted request cannot be reconciled: %+v", task)
+	}
+	settled, err := SettleVideoBilling(task.ID, 400000000, 60, billingTestNow)
+	if err != nil || settled.Status != "cancelled" || settled.BillingStatus != "settled" || settled.Credits != 60 {
+		t.Fatalf("accepted cancelled task did not settle: %+v %v", settled, err)
+	}
+	assertBillingBalance(t, db, 40)
+}

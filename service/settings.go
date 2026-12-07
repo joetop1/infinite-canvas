@@ -54,6 +54,9 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, fmt.Errorf("售价倍率必须大于 0 且不超过 1000")
 	}
 	settings = normalizeSettings(settings)
+	if err := validateModelBillingRules(settings.Public.ModelChannel.ModelCosts); err != nil {
+		return model.Settings{}, err
+	}
 	if err := validateActualVideoModelCosts(settings.Public.ModelChannel.ModelCosts); err != nil {
 		return model.Settings{}, err
 	}
@@ -236,6 +239,7 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 	for i := range setting.ModelChannel.ModelCosts {
 		setting.ModelChannel.ModelCosts[i].Model = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].Model)
 		setting.ModelChannel.ModelCosts[i].Resolution = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].Resolution)
+		setting.ModelChannel.ModelCosts[i].BillingRule = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].BillingRule)
 		if setting.ModelChannel.ModelCosts[i].Credits < 0 {
 			setting.ModelChannel.ModelCosts[i].Credits = 0
 		}

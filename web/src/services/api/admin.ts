@@ -222,11 +222,14 @@ export type AdminPublicModelChannelSettings = {
     allowUserRemoteChannel: boolean;
 };
 
+export type AdminBillingRule = "per_request" | "per_image" | "per_second" | "per_second_by_resolution" | "per_second_plus_input_image" | "fal_actual";
+
 export type AdminModelCost = {
     model: string;
     resolution?: string;
     credits: number;
     inputImageCredits?: number;
+    billingRule?: AdminBillingRule;
     billingMode?: "fal_actual";
     billingMultiplier?: number;
     inputTokenCreditsPerMillion?: number;

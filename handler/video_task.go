@@ -161,7 +161,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Source: readVideoTaskSource(r), SourceID: readVideoTaskSourceID(r), ClientTaskID: clientTaskID,
 		Fingerprint: hex.EncodeToString(fingerprint[:]), Seconds: seconds, Size: size,
 		RequestBody: logContext.RequestBody, BillingPath: upstreamPath, Credits: credits,
-		BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
+		BillingRule: billingQuote.BillingRule, BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
 	}, func(ctx context.Context) (service.VideoSubmission, error) {
 		siteHosts := []string{r.Host, r.Header.Get("X-Forwarded-Host")}
 		for _, value := range []string{r.Header.Get("Origin"), r.Referer()} {

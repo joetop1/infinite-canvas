@@ -10,7 +10,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { isAutoDLConfig } from "@/lib/autodl";
 import { channelProtocolForConfig, defaultConfig, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { isFalTextToVideoModel } from "@/lib/video-model-capabilities";
-import { CreditSymbol, modelCreditRate, requestCreditCost } from "@/constant/credits";
+import { CreditSymbol, estimateCanvasVideoInputImages, imageCreditResolution, modelCreditRate, requestCreditCost, type VideoBillingInput } from "@/constant/credits";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -25,12 +25,13 @@ type CanvasConfigNodePanelProps = {
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
+    readVideoBillingInput: (prompt: string) => VideoBillingInput;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onGenerate: (nodeId: string) => void;
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFrameOptions = [], videoResourceOptions = [], onConfigChange, onGenerate, onComposerToggle }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFrameOptions = [], videoResourceOptions = [], readVideoBillingInput, onConfigChange, onGenerate, onComposerToggle }: CanvasConfigNodePanelProps) {
     const globalConfig = useEffectiveConfig();
     const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -38,7 +39,18 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const mode = node.metadata?.generationMode || "image";
     const config = buildNodeConfig(globalConfig, node, mode);
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model: config.model, resolution: mode === "video" ? config.vquality : undefined, count: mode === "image" ? count : 1, seconds: mode === "video" ? config.videoSeconds : undefined, inputImageCount: Number(inputSummary.imageCount > 0 || Boolean(node.metadata?.firstFrameNodeId)) });
+    const credits = requestCreditCost({
+        channelMode: config.channelMode,
+        modelCosts,
+        model: config.model,
+        resolution: mode === "video" ? config.vquality : undefined,
+        imageResolution: mode === "image" ? imageCreditResolution(config) : undefined,
+        count: mode === "image" ? count : 1,
+        requestCount: mode === "image" ? count : 1,
+        seconds: mode === "video" ? config.videoSeconds : undefined,
+        inputImageCount: Number(inputSummary.imageCount > 0 || Boolean(node.metadata?.firstFrameNodeId)),
+        templateInputImageCount: () => estimateCanvasVideoInputImages({ ...config, videoReferenceMode: node.metadata?.videoReferenceMode }, readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "")),
+    });
     const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, config.model, config.vquality) : undefined;
     const actualBilling = billingRate?.billingMode === "fal_actual";
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
@@ -133,13 +145,13 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             >
                 <span className="inline-flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-1">
-                        {node.metadata?.workflowRef ? "工作流" : <>{actualBilling ? "预扣" : null}<CreditSymbol />{credits.toLocaleString()}</>}
+                        {node.metadata?.workflowRef ? "工作流" : <>{actualBilling ? "预扣" : null}{credits === null ? "估价待确认" : <><CreditSymbol />{credits.toLocaleString()}</>}</>}
                     </span>
                     {isRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
                     <span>开始生成</span>
                 </span>
             </Button>
-            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补；输入 Token 用量另以账单为准。</div> : null}
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {falTextVideoBlocked ? <div className="mt-1 text-xs text-red-500">当前文生视频模型不支持参考图，已阻止生成；请改选图生视频或参考图生视频模型。</div> : null}
         </div>
     );

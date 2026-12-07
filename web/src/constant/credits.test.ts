@@ -49,3 +49,53 @@ test("Gemini edit and upscale conservatively reserve 15 seconds of video in actu
         assert.equal(requestCreditCost({ ...options, model, modelCosts: [{ model, credits: 12, billingMode: "fal_actual" }], seconds: 8 }), 96);
     }
 });
+
+test("opt-in estimates apply the configured unit and use exact resolution tiers", () => {
+    const configured = { channelMode: "remote", model: "configured" };
+    const price = { model: configured.model, credits: 5 };
+
+    const perRequest = [{ ...price, billingRule: "per_request" as const }, { ...price, credits: 20, resolution: "4k", billingRule: "per_request" as const }];
+    assert.equal(requestCreditCost({ ...configured, modelCosts: perRequest, resolution: "4k", seconds: 8, count: 4 }), 5);
+    assert.equal(requestCreditCost({ ...configured, modelCosts: perRequest, count: 4, requestCount: "4" }), 20);
+
+    const perImage = [{ ...price, billingRule: "per_image" as const }, { ...price, credits: 20, resolution: "4k", billingRule: "per_image" as const }];
+    assert.equal(requestCreditCost({ ...configured, modelCosts: perImage, imageResolution: "4K", count: 2 }), 40);
+    assert.equal(requestCreditCost({ ...configured, modelCosts: perImage, imageResolution: "1k", count: 2 }), 10);
+    assert.equal(requestCreditCost({ ...configured, modelCosts: perImage.slice(1), imageResolution: "1k", count: 2 }), null);
+
+    const perSecond = [{ ...price, billingRule: "per_second" as const }, { ...price, credits: 20, resolution: "720p", billingRule: "per_second" as const }];
+    assert.equal(requestCreditCost({ ...configured, modelCosts: perSecond, resolution: "720", seconds: 2.5 }), 12.5);
+    assert.equal(requestCreditCost({ ...configured, modelCosts: perSecond, resolution: "720", seconds: -1 }), null);
+    assert.equal(requestCreditCost({ ...configured, modelCosts: [{ ...perSecond[0], credits: 0.01 }], seconds: 0.05 }), null);
+
+    const byResolution = perSecond.map((row) => ({ ...row, billingRule: "per_second_by_resolution" as const }));
+    assert.equal(requestCreditCost({ ...configured, modelCosts: byResolution, resolution: "720P", seconds: 2.5 }), 50);
+    assert.equal(requestCreditCost({ ...configured, modelCosts: byResolution, resolution: "1080p", seconds: 2.5 }), null);
+});
+
+test("input images are counted for the explicit surcharge and legacy estimates remain single-image", () => {
+    const modelCosts = [{ model: "configured", billingRule: "per_second_plus_input_image" as const, credits: 2, inputImageCredits: 1.5 }];
+    const estimate = { channelMode: "remote", model: "configured", modelCosts, seconds: 3.5, inputImageCount: 1, templateInputImageCount: () => 3 };
+    assert.equal(requestCreditCost(estimate), 11.5);
+    assert.equal(requestCreditCost({ ...options, templateInputImageCount: () => assert.fail("legacy should preserve its existing input handling") }), 28.5);
+    assert.equal(requestCreditCost({ ...estimate, resolution: "720", modelCosts: [...modelCosts, { ...modelCosts[0], resolution: "720", credits: 3 }] }), 15);
+    assert.equal(requestCreditCost({ ...estimate, resolution: "1080", modelCosts: [...modelCosts, { ...modelCosts[0], resolution: "720" }] }), null);
+});
+
+test("an explicit official-bill rule previews the video reserve only", () => {
+    const model = "google/gemini-omni-flash/v1.2/upscale";
+    const modelCosts = [{ model, resolution: "4k", billingRule: "fal_actual" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5, credits: 20 }];
+    assert.equal(requestCreditCost({ ...options, model, modelCosts, resolution: "4K", seconds: 6 }), 300);
+});
+
+test("new official-bill endpoints use exact saved tiers once configured", () => {
+    const model = "new-provider/video";
+    const defaultRate = { model, credits: 12, billingRule: "fal_actual" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5 };
+    const modelCosts = [defaultRate, { ...defaultRate, resolution: "720p", credits: 16 }];
+    assert.equal(requestCreditCost({ ...options, model, modelCosts, resolution: "720p", seconds: 4 }), 64);
+    assert.equal(requestCreditCost({ ...options, model, modelCosts, resolution: "1080p", seconds: 4 }), null);
+    assert.equal(requestCreditCost({ ...options, model, modelCosts: [defaultRate], resolution: "1080p", seconds: 4 }), 48);
+    for (const resolution of ["auto", "HD"]) {
+        assert.equal(requestCreditCost({ ...options, model, modelCosts: [defaultRate], resolution, seconds: 4 }), null);
+    }
+});

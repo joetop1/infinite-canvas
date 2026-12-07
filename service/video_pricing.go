@@ -19,9 +19,9 @@ func supportsActualVideoBilling(name string) bool {
 }
 
 type VideoBillingQuote struct {
-	Credits                                float64
-	BillingMode, BillingChannelFingerprint string
-	BillingMultiplier                      float64
+	Credits                                             float64
+	BillingRule, BillingMode, BillingChannelFingerprint string
+	BillingMultiplier                                   float64
 }
 
 func actualVideoBillingMultiplier(costs []model.ModelCost, name string) (float64, error) {
@@ -30,7 +30,7 @@ func actualVideoBillingMultiplier(costs []model.ModelCost, name string) (float64
 		if price.Model != name || price.BillingMode == "" {
 			continue
 		}
-		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(name) || !validPricingMultiplier(price.BillingMultiplier) {
+		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(name) && modelBillingRule(costs, name) != model.BillingRuleFalActual || !validPricingMultiplier(price.BillingMultiplier) {
 			return 0, fmt.Errorf("此模型的官方账单计费配置无效，请重新同步价格")
 		}
 		if multiplier != 0 && multiplier != price.BillingMultiplier {
@@ -47,10 +47,11 @@ func validateActualVideoModelCosts(costs []model.ModelCost) error {
 		if price.BillingMode == "" {
 			continue
 		}
-		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(price.Model) || !validPricingMultiplier(price.BillingMultiplier) {
+		if price.BillingMode != "fal_actual" || !supportsActualVideoBilling(price.Model) && modelBillingRule(costs, price.Model) != model.BillingRuleFalActual || !validPricingMultiplier(price.BillingMultiplier) {
 			return safeMessageError{message: "官方账单计费的模型或倍率无效，请重新同步价格"}
 		}
-		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits <= 0 {
+		inactiveDefault := price.BillingRule == model.BillingRuleFalActual && !supportsActualVideoBilling(price.Model) && price.Resolution == "" && modelHasResolutionPrices(costs, price.Model)
+		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits < 0 || price.Credits == 0 && !inactiveDefault {
 			resolution := price.Resolution
 			if resolution == "" {
 				resolution = "默认价"
@@ -82,7 +83,23 @@ func PrepareVideoBilling(ctx context.Context, channel model.ModelChannel, name, 
 	return quote, nil
 }
 
-func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (VideoBillingQuote, error) {
+func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (result VideoBillingQuote, resultErr error) {
+	rule := modelBillingRule(costs, name)
+	if rule != "" {
+		defer func() {
+			if resultErr != nil {
+				if _, safe := resultErr.(interface{ SafeMessage() string }); !safe {
+					resultErr = safeMessageError{message: resultErr.Error()}
+				}
+			}
+		}()
+		if err := validateModelBillingRule(costs, name); err != nil {
+			return VideoBillingQuote{}, err
+		}
+		if rule != model.BillingRuleFalActual || !supportsActualVideoBilling(name) {
+			return explicitVideoBillingQuote(costs, channel, name, rule, prepared)
+		}
+	}
 	multiplier, err := actualVideoBillingMultiplier(costs, name)
 	if err != nil {
 		return VideoBillingQuote{}, err
@@ -131,7 +148,7 @@ func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name
 	if price.Model == "" || price.Credits <= 0 {
 		return VideoBillingQuote{}, fmt.Errorf("请先同步并设置该模型的预扣秒价")
 	}
-	return VideoBillingQuote{Credits: normalizeCredits(price.Credits * duration), BillingMode: "fal_actual", BillingMultiplier: multiplier, BillingChannelFingerprint: FalBillingChannelFingerprint(channel, name)}, nil
+	return VideoBillingQuote{Credits: normalizeCredits(price.Credits * duration), BillingRule: rule, BillingMode: "fal_actual", BillingMultiplier: multiplier, BillingChannelFingerprint: FalBillingChannelFingerprint(channel, name)}, nil
 }
 
 func modelCostForResolution(costs []model.ModelCost, name, resolution string) model.ModelCost {
@@ -164,6 +181,13 @@ func VideoModelCost(channel model.ModelChannel, name, resolution string, seconds
 }
 
 func videoModelCost(costs []model.ModelCost, channel model.ModelChannel, name, resolution string, seconds int, prepared []byte) (float64, error) {
+	if rule := modelBillingRule(costs, name); rule != "" {
+		if rule == model.BillingRuleFalActual {
+			return 0, safeMessageError{message: "该模型需要官方账单计费，请使用已适配的 Fal 渠道"}
+		}
+		quote, err := videoBillingQuote(costs, channel, name, resolution, seconds, prepared)
+		return quote.Credits, err
+	}
 	if GeminiFamilyContractMode(name) != "" {
 		return 0, fmt.Errorf("此 Gemini 端点需要已适配的 Fal 官方账单计费渠道")
 	}

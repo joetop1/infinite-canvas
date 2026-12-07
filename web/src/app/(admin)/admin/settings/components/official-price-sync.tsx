@@ -7,6 +7,8 @@ import { fetchChannelPrices, type AdminModelChannel, type AdminModelCost, type A
 import { useUserStore } from "@/stores/use-user-store";
 import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, currentModelRate, priceCredits, priceResolutionLabel, priceRowKey } from "../official-price-sync";
 
+import { officialPriceRuleError } from "../pricing-rules";
+
 const billingUnits: Record<string, string> = { seconds: "秒", second: "秒", video_second: "秒", image: "张", images: "张", request: "次", requests: "次" };
 
 export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost[], multiplier: number) => void }) {
@@ -25,6 +27,10 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
     const [fetchedAt, setFetchedAt] = useState("");
     const choices = channels.flatMap((channel, index) => (channel.protocol === "fal" && channel.enabled !== false ? [{ label: channel.name || `Fal 渠道 ${index + 1}`, value: index }] : []));
     const validMultiplier = Number.isFinite(multiplier) && multiplier > 0 && multiplier <= 1000;
+    const previewRows = rows.map((row) => {
+        const error = officialPriceRuleError(costs, row);
+        return error ? { ...row, canApply: false, reason: error } : row;
+    });
 
     const load = async () => {
         if (!token || channelIndex === undefined) return;
@@ -45,7 +51,7 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                 result.push(...(await fetchChannelPrices(token, { index: channelIndex, channel: { ...channel, models: models.slice(start, start + 10) } })));
             }
             setRows(result);
-            setSelected(result.filter((row) => row.canApply).map(priceRowKey));
+            setSelected(result.filter((row) => row.canApply && !officialPriceRuleError(costs, row)).map(priceRowKey));
             setFetchedAt(new Date().toLocaleString("zh-CN"));
         } catch (error) {
             message.error(error instanceof Error ? error.message : "同步官方价格失败");
@@ -103,7 +109,7 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
             >
                 <div className="mb-4 rounded-lg border border-border bg-muted p-3 text-foreground">
                     <p className="font-medium">售价 = 官方美元单价 × 100 × 售价倍率</p>
-                    <p className="mt-2 text-sm leading-6 text-muted-foreground">只更新勾选的秒价。实际账单模式会将该模型全部分辨率统一为本次倍率；秒价用于预扣估算，输入 Token 单价仅供参考，最终按完整官方账单结算。应用后需保存设置。</p>
+                    <p className="mt-2 text-sm leading-6 text-muted-foreground">只更新勾选的价格；与已选计费模板不匹配的官方价格不会应用。实际账单模式会将该模型全部分辨率统一为本次倍率；秒价用于预扣估算，输入 Token 单价仅供参考，最终按完整官方账单结算。应用后需保存设置。</p>
                 </div>
                 <Space wrap className="mb-4">
                     <Select
@@ -130,7 +136,7 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                 </Space>
                 <Table<OfficialPriceRow>
                     rowKey={priceRowKey}
-                    dataSource={rows}
+                    dataSource={previewRows}
                     loading={loading}
                     size="small"
                     pagination={false}

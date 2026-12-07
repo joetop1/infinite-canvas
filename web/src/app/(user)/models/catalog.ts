@@ -1,5 +1,6 @@
 import { geminiVideoLabels, geminiVideoOperation } from "@/lib/gemini-omni-video";
-import type { AdminModelCost, AdminPublicModelChannelSettings } from "@/services/api/admin";
+import { billingRuleRequiresResolution, billingRuleUsesResolution } from "@/constant/credits";
+import type { AdminBillingRule, AdminModelCost, AdminPublicModelChannelSettings } from "@/services/api/admin";
 import type { ModelCapability } from "@/stores/use-config-store";
 import { modelMatchesCapability } from "@/stores/use-config-store";
 import { imageModelDisplayName, imageModelPickerTags } from "@/lib/image-model-capabilities";
@@ -26,6 +27,7 @@ export type CatalogModel = {
     status: "ready" | "pending" | "syncing";
     reason: string;
     tags: string[];
+    priceUnit: string;
     billingMode?: "fal_actual";
     billingMultiplier?: number;
     inputTokenCreditsPerMillion?: number;
@@ -63,24 +65,32 @@ function thumbnailURL(value?: string) {
     }
 }
 
-function modelPrices(id: string, category: ModelCapability, costs: AdminModelCost[]) {
-    const rows = costs.filter((row) => row.model.trim() === id);
+function modelPriceUnit(rule: AdminBillingRule | undefined, category: ModelCapability) {
+    if (rule === "per_request") return "点 / 次";
+    if (rule === "per_image") return "点 / 张";
+    if (rule || category === "video") return "点 / 秒";
+    return category === "image" ? "点 / 张" : "点 / 次";
+}
+
+function modelPrices(id: string, category: ModelCapability, rows: AdminModelCost[], rule?: AdminBillingRule) {
     const base = rows.filter((row) => !row.resolution?.trim()).at(-1);
-    const prices: CatalogModel["prices"] = [{ label: "默认", credits: base?.credits ?? null, ...(category === "video" && base?.inputImageCredits !== undefined ? { inputImageCredits: base.inputImageCredits } : {}) }];
-    // The server matches resolution prices only for video requests. Its first
-    // matching resolution wins; its last default row supplies the fallback.
-    if (category === "video") {
+    const tierRows = rows.filter((row) => row.resolution?.trim());
+    const hasInputImageFee = rule ? rule === "per_second_plus_input_image" : category === "video";
+    const tiersRequired = billingRuleRequiresResolution(rule, tierRows.length > 0, id);
+    const prices: CatalogModel["prices"] = tiersRequired ? [] : [
+        { label: rule === "per_second" ? "统一秒价" : "默认", credits: base?.credits ?? null, ...(hasInputImageFee && base?.inputImageCredits !== undefined ? { inputImageCredits: base.inputImageCredits } : {}) },
+    ];
+    if (rule ? billingRuleUsesResolution(rule) : category === "video") {
         const seen = new Set<string>();
-        for (const row of rows) {
-            const resolution = row.resolution?.trim();
-            if (!resolution) continue;
+        for (const row of tierRows) {
+            const resolution = row.resolution!.trim();
             const key = resolution.toLowerCase().replace(/p$/, "");
             if (seen.has(key)) continue;
             seen.add(key);
-            prices.push({ label: resolution, credits: row.credits, ...(row.inputImageCredits === undefined ? {} : { inputImageCredits: row.inputImageCredits }) });
+            prices.push({ label: resolution, credits: row.credits, ...(hasInputImageFee && row.inputImageCredits !== undefined ? { inputImageCredits: row.inputImageCredits } : {}) });
         }
     }
-    return prices;
+    return prices.length ? prices : [{ label: "分辨率档位", credits: null }];
 }
 
 export function buildModelCatalog(settings: AdminPublicModelChannelSettings | undefined): CatalogModel[] {
@@ -105,8 +115,10 @@ export function buildModelCatalog(settings: AdminPublicModelChannelSettings | un
                     const description = metadata?.description?.trim() || `支持${type}，可用参数与能力见下方标签。`;
                     const thumbnail = thumbnailURL(metadata?.thumbnail_url);
                     const tags = [...new Set([...(metadata?.tags || []), ...capabilityTags])];
-                    const billing = settings.modelCosts.find((rate) => rate.model === id && rate.billingMode === "fal_actual");
-                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, prices: modelPrices(id, category, settings.modelCosts) };
+                    const costRows = settings.modelCosts.filter((rate) => rate.model.trim() === id);
+                    const rule = costRows.find((rate) => rate.billingRule)?.billingRule;
+                    const billing = costRows.find((rate) => rate.model === id && rate.billingMode === "fal_actual");
+                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, priceUnit: modelPriceUnit(rule, category), prices: modelPrices(id, category, costRows, rule) };
                 });
         })
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.channel.localeCompare(b.channel, "zh-CN"));

@@ -10,6 +10,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
+import { activePriceRow, billingRuleOptions, changeModelBillingRule, modelBillingRule, modelPricingError, normalizeModelCosts, priceUnit, usesPriceTiers } from "./pricing-rules";
 import { OfficialPriceSync } from "./components/official-price-sync";
 import { hasModelPriceResolution, priceResolutionKey, priceResolutionLabel, reviewedVideoPriceOptions } from "./official-price-sync";
 import { resolveAnnouncements } from "@/lib/announcements";
@@ -25,7 +26,7 @@ import type { WorkflowChannelSettings } from "@/components/workflow/workflow-cha
 import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
 import { isWorkflowProtocol, modelChannelApiKeyUrls, modelChannelDefaultBaseUrls, modelChannelProtocolOptions } from "@/lib/model-channel";
 import { startTokenDanceOAuth } from "@/lib/tokendance-oauth";
-import { fetchAdminSettings, fetchChannelModels, measureAdminStorageProvider, saveAdminSettings, testChannelModel, type AdminModelChannel, type AdminModelCost, type AdminSettings, type AdminStorageProvider } from "@/services/api/admin";
+import { fetchAdminSettings, fetchChannelModels, measureAdminStorageProvider, saveAdminSettings, testChannelModel, type AdminBillingRule, type AdminModelChannel, type AdminModelCost, type AdminSettings, type AdminStorageProvider } from "@/services/api/admin";
 import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
@@ -102,13 +103,26 @@ export default function AdminSettingsPage() {
     const publicModels = Form.useWatch(["public", "modelChannel", "availableModels"], form) || [];
     const publishedChannels = useConfigStore((state) => state.publicSettings?.modelChannel.channels);
     const reviewedPriceOptions = useMemo(() => reviewedVideoPriceOptions(channels, publishedChannels), [channels, publishedChannels]);
+    const reviewedImagePriceOptions = useMemo(() => reviewedVideoPriceOptions(channels, publishedChannels, "image"), [channels, publishedChannels]);
     const publicVideoModels = useMemo(() => new Set([
         ...filterChannelModelsByCapability(channels, "video", publicModels),
         ...publicModels.filter((model) => reviewedPriceOptions.has(model)),
     ]), [channels, publicModels, reviewedPriceOptions]);
     const priceOptionsForModel = (model: string) => {
-        const reviewed = reviewedPriceOptions.get(model);
-        return reviewed?.length ? reviewed : fallbackPriceResolutionOptions(model);
+        const reviewed = (modelBillingRule(modelCosts, model) === "per_image" ? reviewedImagePriceOptions : reviewedPriceOptions).get(model);
+        return reviewed?.length ? reviewed : modelBillingRule(modelCosts, model) === "per_image" ? ["1k", "2k", "4k"].map((value) => ({ value, label: value.toUpperCase() })) : fallbackPriceResolutionOptions(model);
+    };
+    const tiersForModel = (model: string) => usesPriceTiers(modelBillingRule(modelCosts, model), publicVideoModels.has(model));
+    const updateBillingRule = (model: string, rule: AdminBillingRule | "") => {
+        const next = changeModelBillingRule(form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [], model, rule);
+        form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
+        setModelCosts(next);
+    };
+    const updateBillingMultiplier = (model: string, multiplier: number | null) => {
+        const current = form.getFieldValue(["public", "modelChannel", "modelCosts"]) as AdminModelCost[];
+        const next = current.map((rate) => rate.model === model ? { ...rate, billingMultiplier: multiplier ?? undefined } : rate);
+        form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
+        setModelCosts(next);
     };
     const orderedPublicModels = useMemo(() => uniqueModels([
         ...publicVideoModels,
@@ -563,7 +577,8 @@ export default function AdminSettingsPage() {
                                             size="small"
                                             dataSource={[
                                                 ...orderedPublicModels.map((model) => {
-                                                    const video = publicVideoModels.has(model);
+                                                    const tiers = tiersForModel(model);
+                                                    const retainedTiers = modelCosts.filter((cost) => cost.model === model && cost.resolution);
                                                     return {
                                                         key: model,
                                                         model,
@@ -573,9 +588,9 @@ export default function AdminSettingsPage() {
                                                         inputImageCredits: modelCostSetting(modelCosts, model)?.inputImageCredits,
                                                         ...modelBillingSetting(modelCosts, model),
                                                         kind: "model",
-                                                        children: video ? [
-                                                            ...modelCosts.filter((cost) => cost.model === model && cost.resolution).map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, inputImageCredits: cost.inputImageCredits, ...modelBillingSetting(modelCosts, model, cost.resolution), kind: "resolution" })),
-                                                            { key: `${model}:add`, model, label: "", resolution: "", credits: 0, inputImageCredits: undefined, ...modelBillingSetting(modelCosts, model), kind: "add" },
+                                                        children: tiers || retainedTiers.length ? [
+                                                            ...retainedTiers.map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, inputImageCredits: cost.inputImageCredits, ...modelBillingSetting(modelCosts, model, cost.resolution), kind: "resolution" })),
+                                                            ...(tiers ? [{ key: `${model}:add`, model, label: "", resolution: "", credits: 0, inputImageCredits: undefined, ...modelBillingSetting(modelCosts, model), kind: "add" }] : []),
                                                         ] : undefined,
                                                     };
                                                 }),
@@ -594,11 +609,13 @@ export default function AdminSettingsPage() {
                                                             <Select
                                                                 className="!w-32"
                                                                 placeholder="选择分辨率"
+                                                                disabled={!tiersForModel(item.model)}
                                                                 value={priceResolutionKey(item.resolution) || undefined}
                                                                 options={priceOptionsForModel(item.model).map((option) => ({ ...option, disabled: option.value !== priceResolutionKey(item.resolution) && hasModelPriceResolution(modelCosts, item.model, option.value) }))}
                                                                 labelRender={({ label, value }) => label ?? priceResolutionLabel(String(value))}
                                                                 onChange={(resolution) => setModelCost(form, setModelCosts, item.model, item.credits, resolution, item.resolution)}
                                                             />
+                                                            {!tiersForModel(item.model) ? <span className="text-xs text-[var(--ant-color-text-secondary)]">此模板不使用，保留原值</span> : null}
                                                             <Button danger type="text" icon={<DeleteOutlined />} onClick={() => removeModelCost(form, setModelCosts, item.model, item.resolution)} />
                                                         </div>
                                                     ) : item.kind === "add" ? (
@@ -616,7 +633,7 @@ export default function AdminSettingsPage() {
                                                     title: (
                                                         <span className="grid leading-tight">
                                                             <span>计费单价</span>
-                                                            <span className="text-xs font-normal text-[var(--ant-color-text-secondary)]">视频按秒；实际账单模式仅作预扣估算</span>
+                                                            <span className="text-xs font-normal text-[var(--ant-color-text-secondary)]">按所选模板计费；实际账单模式仅作预扣估算</span>
                                                         </span>
                                                     ),
                                                     dataIndex: "credits",
@@ -624,30 +641,33 @@ export default function AdminSettingsPage() {
                                                     render: (_, item) => (
                                                         item.kind === "add" ? null : (
                                                             <div><Space.Compact className="!w-full">
-                                                                <InputNumber min={0} step={0.01} precision={2} className="!w-full" value={item.credits} onChange={(value) => setModelCost(form, setModelCosts, item.model, Number(value) || 0, item.resolution || "", item.resolution || "")} />
+                                                                <InputNumber disabled={!activePriceRow(modelCosts, item.model, item.resolution)} min={0} step={0.01} precision={2} className="!w-full" value={item.credits} onChange={(value) => setModelCost(form, setModelCosts, item.model, Number(value) || 0, item.resolution || "", item.resolution || "")} />
                                                                 <span className="flex h-8 items-center rounded-r-md border border-l-0 border-stone-200 bg-stone-50 px-3 text-sm text-stone-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300">
-                                                                    点
+                                                                    {priceUnit(item.billingRule, publicVideoModels.has(item.model), item.billingMode === "fal_actual")}
                                                                 </span>
-                                                            </Space.Compact>{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">预扣估算，可调整；不含精确输入 Token 用量</div> : null}</div>
+                                                            </Space.Compact>{!activePriceRow(modelCosts, item.model, item.resolution) ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.kind === "model" ? "此模板按分辨率计费，默认价不参与计费，原值保留。" : "此模板不使用该价格行，原值保留。"}</div> : null}{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">预扣估算，可调整；不含精确输入 Token 用量</div> : null}</div>
                                                         )
                                                     ),
                                                 },
                                                 {
                                                     title: "计费方式",
                                                     width: 250,
-                                                    render: (_, item) => item.kind === "add" ? null : item.billingMode === "fal_actual" ? <div><Tag color="processing">官方实际账单 × {item.billingMultiplier} 倍</Tag><div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">最终按完整官方账单多退少补；倍率来自已保存的同步结果。</div>{item.inputTokenCreditsPerMillion !== undefined ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">输入 Token 参考：{item.inputTokenCreditsPerMillion} 点 / 百万</div> : null}</div> : "固定单价",
+                                                    render: (_, item) => item.kind === "add" ? null : <div className="space-y-2">
+                                                        {item.kind === "model" ? <><Select<AdminBillingRule | ""> aria-label={`${item.model} 计费模板`} className="!w-full" value={item.billingRule || ""} options={billingRuleOptions} onChange={(value) => updateBillingRule(item.model, value)} /><div className="text-xs text-[var(--ant-color-text-secondary)]">同模型所有档位共用模板。主动切换会清除不适用的附加费、倍率及 Token 设置，保留单价与原档位。</div></> : item.kind === "resolution" ? <span className="text-xs text-[var(--ant-color-text-secondary)]">沿用模型模板</span> : "沿用现有规则"}
+                                                        {item.billingMode === "fal_actual" || item.billingRule === "fal_actual" ? <><Tag color="processing">官方实际账单结算</Tag>{item.kind === "model" ? <label className="flex items-center gap-2 text-xs">独立倍率<InputNumber aria-label={`${item.model} 实际账单倍率`} min={0.0001} max={1000} precision={4} value={item.billingMultiplier} placeholder="必填" onChange={(value) => updateBillingMultiplier(item.model, value)} /></label> : <span className="text-xs"> × {item.billingMultiplier} 倍</span>}<div className="text-xs text-[var(--ant-color-text-secondary)]">仅用于有明确输出时长、分辨率的已审核 Fal 视频模型；秒价只作预扣估算，最终按完整官方账单多退少补，倍率单独保存。</div>{item.inputTokenCreditsPerMillion !== undefined ? <div className="text-xs text-[var(--ant-color-text-secondary)]">输入 Token 参考：{item.inputTokenCreditsPerMillion} 点 / 百万</div> : null}</> : null}
+                                                    </div>,
                                                 },
                                                 {
                                                     title: "输入图片附加费（点 / 张）",
                                                     width: 200,
-                                                    render: (_, item) => item.kind === "add" || item.model !== "xai/grok-imagine-video/v1.5/lite/image-to-video" ? null : (
-                                                        <InputNumber aria-label={`${item.model} ${item.resolution || "默认"} 输入图片单价`} min={0} step={0.01} precision={2} value={item.inputImageCredits ?? 0} onChange={(value) => setModelCost(form, setModelCosts, item.model, item.credits, item.resolution || "", item.resolution || "", Number(value) || 0)} />
+                                                    render: (_, item) => item.kind === "add" || !(item.billingRule === "per_second_plus_input_image" || (!item.billingRule && item.model === "xai/grok-imagine-video/v1.5/lite/image-to-video")) ? null : (
+                                                        <InputNumber aria-label={`${item.model} ${item.resolution || "默认"} 输入图片单价`} min={0} step={0.01} precision={2} disabled={!activePriceRow(modelCosts, item.model, item.resolution)} placeholder={item.billingRule ? "必填，须大于0" : undefined} value={item.inputImageCredits} onChange={(value) => setModelCost(form, setModelCosts, item.model, item.credits, item.resolution || "", item.resolution || "", Number(value) || 0)} />
                                                     ),
                                                 },
                                             ]}
                                             expandable={{
                                                 showExpandColumn: false,
-                                                expandedRowKeys: publicModels.filter((model) => publicVideoModels.has(model)),
+                                                expandedRowKeys: publicModels.filter((model) => tiersForModel(model) || modelCosts.some((rate) => rate.model === model && rate.resolution)),
                                                 indentSize: 16,
                                             }}
                                         />
@@ -1268,9 +1288,6 @@ function normalizePublicSetting(setting: Partial<AdminSettings["public"]> = {}):
     };
 }
 
-function normalizeModelCosts(items: Partial<AdminSettings["public"]["modelChannel"]["modelCosts"][number]>[]) {
-    return items.filter((item) => item.model).map((item) => ({ model: item.model || "", resolution: item.resolution || "", credits: Math.max(0, Number(item.credits) || 0), ...(item.inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, Number(item.inputImageCredits) || 0) } : {}), ...(item.billingMode === "fal_actual" ? { billingMode: "fal_actual" as const, billingMultiplier: item.billingMultiplier, ...(item.inputTokenCreditsPerMillion !== undefined ? { inputTokenCreditsPerMillion: item.inputTokenCreditsPerMillion } : {}) } : {}) }));
-}
 
 function normalizePrivateSetting(setting: Partial<AdminSettings["private"]> = {}): AdminSettings["private"] {
     return {
@@ -1369,9 +1386,10 @@ function modelCostSetting(items: AdminModelCost[], model: string, resolution = "
     return resolution ? matches[0] : matches.at(-1);
 }
 
-function modelBillingSetting(items: AdminModelCost[], model: string, resolution = ""): Pick<AdminModelCost, "billingMode" | "billingMultiplier" | "inputTokenCreditsPerMillion"> {
+function modelBillingSetting(items: AdminModelCost[], model: string, resolution = ""): Pick<AdminModelCost, "billingRule" | "billingMode" | "billingMultiplier" | "inputTokenCreditsPerMillion"> {
     const rate = modelCostSetting(items, model, resolution) || items.find((item) => item.model === model && item.billingMode === "fal_actual");
-    return rate?.billingMode === "fal_actual" ? { billingMode: rate.billingMode, billingMultiplier: rate.billingMultiplier, inputTokenCreditsPerMillion: rate.inputTokenCreditsPerMillion } : {};
+    const rule = modelBillingRule(items, model);
+    return { ...(rule ? { billingRule: rule } : {}), ...(rate?.billingMode === "fal_actual" ? { billingMode: rate.billingMode, billingMultiplier: rate.billingMultiplier, inputTokenCreditsPerMillion: rate.inputTokenCreditsPerMillion } : {}) };
 }
 
 function setModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, credits: number, resolution = "", previousResolution = resolution, inputImageCredits?: number) {
@@ -1482,7 +1500,9 @@ async function collectSettings(form: any, editorMode: Record<SettingsTabKey, Edi
         }
         values.private = privateSetting;
     }
-    const invalidReserve = values.public.modelChannel.modelCosts.find((rate) => rate.billingMode === "fal_actual" && (!Number.isFinite(rate.credits) || Math.round(rate.credits * 100) <= 0));
+    const pricingError = modelPricingError(values.public.modelChannel.modelCosts);
+    if (pricingError) { message.error(pricingError); return null; }
+    const invalidReserve = values.public.modelChannel.modelCosts.find((rate) => rate.billingMode === "fal_actual" && activePriceRow(values.public.modelChannel.modelCosts, rate.model, rate.resolution) && (!Number.isFinite(rate.credits) || Math.round(rate.credits * 100) <= 0));
     if (invalidReserve) {
         message.error(`模型 ${invalidReserve.model}（${invalidReserve.resolution || "默认分辨率"}）的预扣秒价必须大于 0，请填写有效单价或删除此占位档`);
         return null;

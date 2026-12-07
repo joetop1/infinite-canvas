@@ -165,14 +165,34 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	credits := 0.0
-	if userChannelID == "" && !nanoEdit {
-		credits, err = service.ModelCost(modelName)
+	var billing service.RequestBilling
+	if userChannelID == "" {
+		billing, err = service.LoadRequestBilling(modelName)
 		if err != nil {
 			log.Printf("AI proxy read model cost failed: model=%s err=%v", modelName, err)
 			Fail(w, "AI 接口请求失败")
 			return
 		}
-		credits *= float64(readAIRequestCount(body, contentType, false))
+		if err := billing.Validate(); err != nil {
+			FailError(w, err)
+			return
+		}
+		switch billing.Rule {
+		case "":
+			if !nanoEdit {
+				credits = billing.Rate("") * float64(readAIRequestCount(body, contentType, false))
+			}
+		case model.BillingRulePerRequest:
+			credits = billing.Rate("")
+		case model.BillingRulePerImage:
+			if !strings.HasPrefix(path, "/images/") || strings.TrimSpace(channel.ParameterTranslation) != "" {
+				Fail(w, "按张计费需要可核对出图数量的图片接口")
+				return
+			}
+		default:
+			Fail(w, "该模型的计费规则仅适用于视频接口")
+			return
+		}
 	}
 	if channel.StrictContracts && strings.TrimSpace(channel.ParameterTranslation) != "" { Fail(w, "统一模型适配不能与自定义参数转译混用，请使用独立渠道"); return }
 	if serveParameterTranslation(w, r, body, path, channel, user, credits, startedAt) {
@@ -200,8 +220,19 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	body, contentType, upstreamPath = prepared.body, prepared.contentType, prepared.path
-	if nanoEdit && userChannelID == "" {
-		credits, err = nanoBanana21EditCredits(modelName, body)
+	if billing.Rule == model.BillingRulePerImage {
+		payload, err := preparedImageBillingPayload(prepared)
+		if err != nil {
+			Fail(w, err.Error())
+			return
+		}
+		credits, err = billing.ImageCredits(channel, payload)
+		if err != nil {
+			Fail(w, err.Error())
+			return
+		}
+	} else if nanoEdit && userChannelID == "" && billing.Rule == "" {
+		credits, err = nanoBanana21EditCredits(billing, body)
 		if err != nil {
 			Fail(w, err.Error())
 			return

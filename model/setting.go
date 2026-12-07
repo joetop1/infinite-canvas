@@ -87,12 +87,22 @@ type WorkflowSummary struct {
 	Enabled    bool   `json:"enabled"`
 }
 
+const (
+	BillingRulePerRequest              = "per_request"
+	BillingRulePerImage                = "per_image"
+	BillingRulePerSecond               = "per_second"
+	BillingRulePerSecondByResolution   = "per_second_by_resolution"
+	BillingRulePerSecondPlusInputImage = "per_second_plus_input_image"
+	BillingRuleFalActual               = "fal_actual"
+)
+
 // ModelCost 模型算力点配置。
 type ModelCost struct {
 	Model                       string  `json:"model"`
 	Resolution                  string  `json:"resolution,omitempty"`
 	Credits                     float64 `json:"credits"`
 	InputImageCredits           float64 `json:"inputImageCredits,omitempty"`
+	BillingRule                 string  `json:"billingRule,omitempty"`
 	BillingMode                 string  `json:"billingMode,omitempty"`
 	BillingMultiplier           float64 `json:"billingMultiplier,omitempty"`
 	InputTokenCreditsPerMillion float64 `json:"inputTokenCreditsPerMillion,omitempty"`

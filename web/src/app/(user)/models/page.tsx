@@ -10,7 +10,6 @@ import { useConfigStore } from "@/stores/use-config-store";
 import { buildModelCatalog, filterModelCatalog, modelCategories } from "./catalog";
 
 const categoryIcons = { image: ImageIcon, video: Video, audio: AudioLines, text: MessageSquare };
-const categoryUnits = { image: "点 / 张", video: "点 / 秒", audio: "点 / 次", text: "点 / 次" };
 const statuses = { ready: { label: "已接入", color: "success" }, pending: { label: "待适配", color: "warning" }, syncing: { label: "同步中", color: "processing" } } as const;
 const numberFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
 
@@ -179,10 +178,10 @@ export default function ModelsPage() {
                                         <div className="mt-auto pt-5">
                                             <div className="space-y-2 border-t border-border pt-4 text-sm">
                                                 {model.billingMode === "fal_actual" ? <div className="space-y-1 pb-2 text-xs text-muted-foreground"><div>{geminiVideoUsesSourceDuration(model.id) ? "按15秒保守预扣视频费用，待" : "最终按"}官方完整账单 × {model.billingMultiplier} 倍结算，多退少补。</div>{model.inputTokenCreditsPerMillion !== undefined ? <div>输入 Token 参考：{numberFormat.format(model.inputTokenCreditsPerMillion)} 点 / 百万；实际用量以官方账单为准。</div> : null}</div> : null}
-                                                <div className="mb-3 text-xs text-muted-foreground">{model.billingMode === "fal_actual" ? "视频预扣估算" : "算力点单价"} · {categoryUnits[model.category]}</div>
+                                                <div className="mb-3 text-xs text-muted-foreground">{model.billingMode === "fal_actual" ? "视频预扣估算" : "算力点单价"} · {model.priceUnit}</div>
                                                 {model.prices.map((price) => (
                                                     <div key={price.label} className="flex items-start justify-between gap-4">
-                                                        <span className="text-muted-foreground">{price.label === "默认" && model.category === "video" ? "默认 / 其他分辨率" : price.label}</span>
+                                                        <span className="text-muted-foreground">{price.label === "默认" && model.category === "video" && model.priceUnit === "点 / 秒" ? "默认 / 其他分辨率" : price.label}</span>
                                                         <span className="text-right font-medium tabular-nums">{price.credits === null ? "未设置" : numberFormat.format(price.credits)}{price.inputImageCredits !== undefined ? <span className="mt-1 block text-xs font-normal text-muted-foreground">+ {numberFormat.format(price.inputImageCredits)} 点 / 张输入图</span> : null}</span>
                                                     </div>
                                                 ))}
@@ -198,7 +197,7 @@ export default function ModelsPage() {
                         <Empty description={models.length ? "没有找到符合条件的模型" : "站点暂未公开模型"}>{models.length ? <Button onClick={clearFilters}>清除筛选</Button> : null}</Empty>
                     </div>
                 ) : null}
-                <p className="pb-4 text-xs leading-6 text-muted-foreground">价格读取站点当前算力点配置；视频按秒、图片按张、音频与文本按次展示。同名模型在不同渠道分别列出。页面每分钟自动更新，适配状态不代表实时服务连通性。</p>
+                <p className="pb-4 text-xs leading-6 text-muted-foreground">价格读取站点当前算力点配置。同名模型在不同渠道分别列出。页面每分钟自动更新，适配状态不代表实时服务连通性。</p>
             </div>
         </main>
     );

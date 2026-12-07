@@ -1,6 +1,12 @@
-import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+import { isNanoBanana21Edit } from "@/lib/image-model-capabilities";
+import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
+import { supportsVideoFrameReferences } from "@/lib/video-model-capabilities";
+import { omniReferenceLimits } from "@/lib/video-reference-mode";
+import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ComponentProps } from "react";
 import { Zap } from "lucide-react";
+import type { AdminBillingRule, AdminModelCost } from "@/services/api/admin";
 
 import { normalizeVideoResolutionValue } from "@/components/video-settings-panel";
 
@@ -12,21 +18,40 @@ export function CreditSymbol({ className, ...props }: ComponentProps<"span">) {
     );
 }
 
-export type ModelCreditCost = {
-    model: string;
-    resolution?: string;
-    credits: number;
-    inputImageCredits?: number;
-    billingMode?: "fal_actual";
-    billingMultiplier?: number;
-    inputTokenCreditsPerMillion?: number;
-};
+export type ModelCreditCost = AdminModelCost;
+
+export function billingRuleUsesResolution(rule: AdminBillingRule | undefined) {
+    return rule === "per_image" || rule === "per_second_by_resolution" || rule === "per_second_plus_input_image" || rule === "fal_actual";
+}
+
+function usesReviewedGeminiReserve(model: string) {
+    return Boolean(geminiVideoOperation(model)) || model === "google/gemini-omni-flash/v1.2/image-to-video";
+}
+
+export function billingRuleRequiresResolution(rule: AdminBillingRule | undefined, hasTiers: boolean, model: string) {
+    return rule === "per_second_by_resolution" || hasTiers && (rule === "per_second_plus_input_image" || (rule === "fal_actual" && !usesReviewedGeminiReserve(model)));
+}
+
+function configuredBillingRule(items: ModelCreditCost[]) {
+    return items.find((item) => item.billingRule)?.billingRule;
+}
 
 export function modelCreditRate(modelCosts: ModelCreditCost[] | undefined, model: string, resolution = "") {
     const items = modelCosts?.filter((item) => item.model === model) || [];
+    const rule = configuredBillingRule(items);
+    const fallback = items.filter((item) => !item.resolution).at(-1);
+    if (rule) {
+        if (!billingRuleUsesResolution(rule)) return fallback;
+        const normalize = (value: string) => value.trim().toLowerCase().replace(/p$/, "");
+        const tiers = items.filter((item) => item.resolution);
+        const key = normalize(resolution);
+        if (rule === "fal_actual" && !usesReviewedGeminiReserve(model) && !/^(?:[1-9][0-9]*(?:p|k)?|[1-9][0-9]*x[1-9][0-9]*)$/i.test(resolution.trim())) return;
+        const rate = tiers.find((item) => normalize(item.resolution!) === key);
+        if (billingRuleRequiresResolution(rule, tiers.length > 0, model)) return rate;
+        return rate ?? fallback;
+    }
     const value = resolution.trim() ? normalizeVideoResolutionValue(resolution).toLowerCase() : "";
-    return items.find((item) => item.resolution && normalizeVideoResolutionValue(item.resolution).toLowerCase() === value)
-        || items.filter((item) => !item.resolution).at(-1);
+    return items.find((item) => item.resolution && normalizeVideoResolutionValue(item.resolution).toLowerCase() === value) ?? fallback;
 }
 
 export function modelCreditCost(modelCosts: ModelCreditCost[] | undefined, model: string, resolution = "") {
@@ -35,12 +60,68 @@ export function modelCreditCost(modelCosts: ModelCreditCost[] | undefined, model
 
 export const inputImageBillingModel = "xai/grok-imagine-video/v1.5/lite/image-to-video";
 
-export function requestCreditCost(options: { channelMode: string; modelCosts?: ModelCreditCost[]; model: string; resolution?: string; count?: string | number; seconds?: string | number; inputImageCount?: number }) {
+type CreditEstimateOptions = {
+    channelMode: string;
+    modelCosts?: ModelCreditCost[];
+    model: string;
+    resolution?: string;
+    imageResolution?: string;
+    count?: string | number;
+    requestCount?: string | number;
+    seconds?: string | number;
+    inputImageCount?: number;
+    templateInputImageCount?: number | (() => number);
+};
+
+export function requestCreditCost(options: CreditEstimateOptions) {
     if (options.channelMode !== "remote") return 0;
+    const rule = configuredBillingRule(options.modelCosts?.filter((item) => item.model === options.model) || []);
+    const rate = modelCreditRate(options.modelCosts, options.model, rule === "per_image" ? options.imageResolution ?? options.resolution : options.resolution);
     const seconds = Number(options.seconds);
-    const sourceDurationReserve = modelCreditRate(options.modelCosts, options.model, options.resolution)?.billingMode === "fal_actual" && geminiVideoUsesSourceDuration(options.model);
+    if (rule) {
+        if (!rate) return null;
+        const round = (credits: number) => {
+            const rounded = Math.round(credits * 100) / 100;
+            return rounded > 0 && Number.isFinite(rounded) ? rounded : null;
+        };
+        if (rule === "per_request" || rule === "per_image") {
+            const quantity = Math.floor(Math.abs(Number(rule === "per_request" ? options.requestCount : options.count)));
+            const count = Number.isFinite(quantity) ? Math.max(1, Math.min(15, quantity)) : 1;
+            return round(rate.credits * count);
+        }
+        const duration = rule === "fal_actual" && geminiVideoUsesSourceDuration(options.model) ? 15 : seconds;
+        if (!Number.isFinite(duration) || duration <= 0) return null;
+        if (rule !== "per_second_plus_input_image") return round(rate.credits * duration);
+        const images = typeof options.templateInputImageCount === "function" ? options.templateInputImageCount() : options.templateInputImageCount ?? options.inputImageCount ?? 0;
+        return round(rate.credits * duration + (rate.inputImageCredits ?? 0) * images);
+    }
+    const sourceDurationReserve = rate?.billingMode === "fal_actual" && geminiVideoUsesSourceDuration(options.model);
     const count = sourceDurationReserve ? 15 : options.seconds !== undefined && seconds === -1 ? 15 : Math.max(1, Math.floor(Math.abs(Number(options.seconds ?? options.count)) || 1));
-    const rate = modelCreditRate(options.modelCosts, options.model, options.resolution);
     const images = options.model !== inputImageBillingModel || options.seconds === undefined || !Number.isFinite(options.inputImageCount) ? 0 : Math.min(1, Math.max(0, Math.floor(options.inputImageCount!)));
     return Math.round(((rate?.credits ?? 0) * count + (rate?.inputImageCredits ?? 0) * images) * 100) / 100;
+}
+
+export function imageCreditResolution(config: AiConfig): string | undefined {
+    if (isNanoBanana21Edit(config.model, channelProtocolForConfig(config))) {
+        if (config.quality === "low") return "1k";
+        if (config.quality === "medium") return "2k";
+        if (config.quality === "high") return "4k";
+        if (["2048x2048", "2048x1152", "1152x2048", "3136x1344"].includes(config.size)) return "2k";
+        if (["3840x2160", "2160x3840", "6272x2688"].includes(config.size)) return "4k";
+    }
+    const resolution = modelMetadataForConfig(config, config.model, "image")?.generation_contract?.bindings?.resolution?.default;
+    if (typeof resolution === "string" || typeof resolution === "number") return String(resolution);
+    return /^\d+x\d+$/i.test(config.size) ? config.size : undefined;
+}
+
+export type VideoBillingInput = { referenceImages: unknown[]; firstFrame?: unknown; lastFrame?: unknown };
+
+export function estimateCanvasVideoInputImages(config: AiConfig, input: VideoBillingInput) {
+    const frames = Number(Boolean(input.firstFrame)) + Number(Boolean(input.lastFrame));
+    if (omniReferenceLimits(config)) {
+        const referenceMode = config.videoReferenceMode || (frames ? "frames" : "omni");
+        return referenceMode === "frames" ? frames : Math.min(input.referenceImages.length, 10);
+    }
+    const sendsFramesSeparately = supportsVideoFrameReferences(config.model, channelProtocolForConfig(config));
+    return sendsFramesSeparately ? Math.min(input.referenceImages.length, 10) + frames : Math.min(input.referenceImages.length + frames, 10);
 }

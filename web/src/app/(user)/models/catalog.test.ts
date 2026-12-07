@@ -92,3 +92,45 @@ test("catalog describes actual billing with the saved factor and input-token ref
     assert.equal(model.inputTokenCreditsPerMillion, 300);
     assert.deepEqual(model.prices, [{ label: "默认", credits: null }, { label: "720", credits: 15 }]);
 });
+
+test("catalog displays explicit billing units and only the effective price tiers", () => {
+    const s = fixture();
+    s.modelCosts = [
+        { model: "movie", billingRule: "per_request", credits: 10 },
+        { model: "movie", billingRule: "per_request", resolution: "720p", credits: 50 },
+        { model: "picture", billingRule: "per_image", credits: 5 },
+        { model: "picture", billingRule: "per_image", resolution: "4k", credits: 25 },
+    ];
+    const rows = buildModelCatalog(s);
+    const movie = rows.find((row) => row.id === "movie")!;
+    const picture = rows.find((row) => row.id === "picture")!;
+    assert.equal(movie.priceUnit, "点 / 次");
+    assert.deepEqual(movie.prices, [{ label: "默认", credits: 10 }]);
+    assert.equal(picture.priceUnit, "点 / 张");
+    assert.deepEqual(picture.prices, [{ label: "默认", credits: 5 }, { label: "4k", credits: 25 }]);
+
+    s.modelCosts = [
+        { model: "movie", billingRule: "per_second_plus_input_image", credits: 15, inputImageCredits: 2 },
+        { model: "movie", billingRule: "per_second_plus_input_image", resolution: "720p", credits: 25, inputImageCredits: 3 },
+    ];
+    const tiered = buildModelCatalog(s).find((row) => row.id === "movie")!;
+    assert.equal(tiered.priceUnit, "点 / 秒");
+    assert.deepEqual(tiered.prices, [{ label: "720p", credits: 25, inputImageCredits: 3 }]);
+});
+
+test("catalog displays default reserve only when the official-bill rule can use it", () => {
+    const s = fixture();
+    const gemini = "google/gemini-omni-flash/v1.2/upscale";
+    s.channels[0].models.push(gemini);
+    s.channels[0].modelCapabilities = { ...s.channels[0].modelCapabilities, [gemini]: "video" };
+    const rule = { billingRule: "fal_actual" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5 };
+    s.modelCosts = [
+        { ...rule, model: "movie", credits: 10 },
+        { ...rule, model: "movie", resolution: "720", credits: 12 },
+        { ...rule, model: gemini, credits: 14 },
+        { ...rule, model: gemini, resolution: "720", credits: 16 },
+    ];
+    const rows = buildModelCatalog(s);
+    assert.deepEqual(rows.find((row) => row.id === "movie")?.prices, [{ label: "720", credits: 12 }]);
+    assert.deepEqual(rows.find((row) => row.id === gemini)?.prices, [{ label: "默认", credits: 14 }, { label: "720", credits: 16 }]);
+});

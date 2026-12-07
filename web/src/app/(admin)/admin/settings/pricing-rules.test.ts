@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { AdminModelCost, OfficialPriceRow } from "@/services/api/admin";
+import { activePriceRow, changeModelBillingRule, modelPricingError, normalizeModelCosts, officialPriceRuleError, priceUnit, usesPriceTiers } from "./pricing-rules";
+import { applyOfficialPrices, priceRowKey } from "./official-price-sync";
+
+const second: OfficialPriceRow = { model: "model", resolution: "", unit: "seconds", usd: .1, canApply: true, source: "https://fal.ai/models/model" };
+const rule = (billingRule: AdminModelCost["billingRule"]): AdminModelCost[] => [{ model: "model", credits: 10, billingRule }];
+
+test("explicit template changes preserve all amounts/tiers and do not alter other models", () => {
+    const current: AdminModelCost[] = [{ model: "model", credits: 8, billingMode: "fal_actual", billingMultiplier: 1.8, inputTokenCreditsPerMillion: 200, inputImageCredits: 2 }, { model: "model", resolution: "4k", credits: 32, billingMode: "fal_actual", billingMultiplier: 1.8 }, { model: "other", credits: 0 }];
+    const next = changeModelBillingRule(current, "model", "per_request");
+    assert.deepEqual(next, [{ model: "model", credits: 8, billingRule: "per_request" }, { model: "model", resolution: "4k", credits: 32, billingRule: "per_request" }, current[2]]);
+    assert.equal(next[2], current[2]);
+    assert.equal(current[0].billingMultiplier, 1.8);
+    assert.equal(activePriceRow(next, "model", "4k"), false);
+    assert.equal(usesPriceTiers("per_image"), true);
+    assert.equal(activePriceRow(rule("per_image"), "model", "2k"), true);
+    assert.equal(priceUnit("per_image"), "点 / 张输出图");
+    assert.equal(priceUnit("per_second"), "点 / 秒");
+});
+
+test("actual template requires a deliberate multiplier; form and JSON normalization preserve it", () => {
+    const actual = changeModelBillingRule([{ model: "model", credits: 12 }], "model", "fal_actual");
+    assert.equal(actual[0].billingMode, "fal_actual");
+    assert.equal(actual[0].billingMultiplier, undefined);
+    assert.match(modelPricingError(actual), /独立倍率/);
+    actual[0].billingMultiplier = 1.725;
+    actual[0].inputTokenCreditsPerMillion = 3.25;
+    assert.deepEqual(normalizeModelCosts(JSON.parse(JSON.stringify(actual))), [{ ...actual[0], resolution: "" }]);
+    assert.equal(modelPricingError(actual), "");
+    const legacy = [{ model: "old", credits: 8 }];
+    assert.deepEqual(normalizeModelCosts(legacy), [{ ...legacy[0], resolution: "" }]);
+    assert.equal(normalizeModelCosts(legacy)[0].billingRule, undefined);
+});
+
+test("model-wide rules reject partial JSON configuration and validate active combo rows", () => {
+    assert.match(modelPricingError([...rule("per_image"), { model: "model", resolution: "2k", credits: 20 }]), /相同计费模板/);
+    assert.match(modelPricingError(rule("per_second_by_resolution")), /至少一个/);
+    assert.match(modelPricingError(rule("per_second_plus_input_image")), /正数/);
+    const combo: AdminModelCost[] = [{ model: "model", credits: 0, billingRule: "per_second_plus_input_image" }, { model: "model", resolution: "720", credits: 2, inputImageCredits: 1, billingRule: "per_second_plus_input_image" }];
+    assert.equal(activePriceRow(combo, "model"), false);
+    assert.equal(modelPricingError(combo), "");
+});
+
+test("official price preview matches the explicit unit and component template", () => {
+    assert.equal(officialPriceRuleError(rule("per_second"), second), "");
+    assert.match(officialPriceRuleError(rule("per_second"), { ...second, resolution: "720" }), /不匹配/);
+    assert.equal(officialPriceRuleError(rule("per_second_by_resolution"), { ...second, resolution: "720" }), "");
+    assert.match(officialPriceRuleError(rule("per_second_by_resolution"), second), /不匹配/);
+    assert.equal(officialPriceRuleError(rule("per_image"), { ...second, unit: "image", resolution: "2k" }), "");
+    assert.equal(officialPriceRuleError(rule("per_request"), { ...second, unit: "request" }), "");
+    assert.equal(officialPriceRuleError(rule("per_second_plus_input_image"), { ...second, inputImageUsd: .01 }), "");
+    assert.match(officialPriceRuleError(rule("per_second"), { ...second, inputImageUsd: .01 }), /不匹配/);
+    assert.match(officialPriceRuleError(rule("per_image"), { ...second, billingMode: "fal_actual" }), /不匹配/);
+    assert.equal(officialPriceRuleError(rule("fal_actual"), { ...second, billingMode: "fal_actual" }), "");
+    assert.equal(officialPriceRuleError([], { ...second, billingMode: "fal_actual" }), "");
+});
+
+test("official sync preserves explicit rules and rejects incompatible selected prices atomically", () => {
+    const image = { ...second, unit: "image", resolution: "2k" };
+    const current: AdminModelCost[] = [...rule("per_image"), { model: "model", resolution: "4k", credits: 40, billingRule: "per_image" }, { model: "other", credits: 0 }];
+    const next = applyOfficialPrices(current, [image], 2, [priceRowKey(image)]);
+    assert.equal(next.at(-1)?.billingRule, "per_image");
+    assert.equal(next.at(-1)?.credits, 20);
+    assert.equal(next.find((row) => row.resolution === "4k")?.credits, 40);
+    assert.throws(() => applyOfficialPrices(current, [second], 2, [priceRowKey(second)]), /模板不匹配/);
+    assert.deepEqual(applyOfficialPrices(current, [second], 2, []), current);
+    assert.equal(current[0].credits, 10);
+});
+
+
+test("default-only templates add an editable default without dropping existing tiers", () => {
+    const cost: AdminModelCost = { model: "model", resolution: "720", credits: 9 };
+    const next = changeModelBillingRule([cost], "model", "per_second");
+    assert.equal(next.length, 2);
+    assert.equal(next[0].credits, 9);
+    assert.equal(next[0].resolution, "720");
+    assert.equal(next[1].resolution, undefined);
+    assert.equal(next[1].credits, 0);
+    assert.equal(next[1].billingRule, "per_second");
+});
+
+test("JSON imports keep incompatible actual fields visible for explicit correction", () => {
+    const costs = normalizeModelCosts([{ model: "model", credits: 2, billingRule: "per_second", billingMultiplier: 1.5, inputTokenCreditsPerMillion: 3 }]);
+    assert.equal(costs[0].billingMultiplier, 1.5);
+    assert.match(modelPricingError(costs), /清除官方账单模式、倍率和Token/);
+    assert.equal(modelPricingError(changeModelBillingRule(costs, "model", "per_second")), "");
+});
+
+
+test("only active explicit prices must be positive and canonical duplicate tiers are rejected", () => {
+    const rows: AdminModelCost[] = [{ model: "model", credits: 4, billingRule: "per_request" }, { model: "model", resolution: "720", credits: 0, billingRule: "per_request" }];
+    assert.equal(modelPricingError(rows), "");
+    assert.match(modelPricingError([{ ...rows[0], credits: 0 }, rows[1]]), /生效单价必须大于0/);
+    assert.match(modelPricingError([{ model: "model", resolution: "720", credits: 2, billingRule: "per_image" }, { model: "model", resolution: "720P", credits: 3, billingRule: "per_image" }]), /重复/);
+    assert.match(modelPricingError([{ ...rows[0], inputImageCredits: 1 }, rows[1]]), /仅视频秒数/);
+});
+
+
+test("explicit templates reject official prices whose rounded charge would become zero", () => {
+    const image = { ...second, unit: "image", usd: .000001 };
+    assert.throws(() => applyOfficialPrices(rule("per_image"), [image], .01, [priceRowKey(image)]), /模板单价换算后为0/);
+    const combo = { ...second, usd: .1, inputImageUsd: .000001 };
+    assert.throws(() => applyOfficialPrices(rule("per_second_plus_input_image"), [combo], .01, [priceRowKey(combo)]), /输入图片附加费换算后为0/);
+});
+
+test("generic actual billing tiers leave an optional zero default inactive but keep uniform actual settings", () => {
+    const base: AdminModelCost = { model: "provider/new-video", credits: 0, billingRule: "fal_actual", billingMode: "fal_actual", billingMultiplier: 1.5 };
+    const tier = { ...base, resolution: "720", credits: 3 };
+    assert.equal(activePriceRow([base, tier], base.model), false);
+    assert.equal(modelPricingError([base, tier]), "");
+    assert.equal(modelPricingError([tier]), "");
+    assert.equal(modelPricingError([{ ...base, credits: 9 }, tier]), "");
+    assert.equal(base.credits, 0);
+    assert.match(modelPricingError([{ ...base, billingMultiplier: undefined }, tier]), /独立倍率/);
+    assert.match(modelPricingError([{ ...base, billingMode: undefined }, tier]), /独立倍率/);
+    assert.equal(activePriceRow([base], base.model), true);
+    assert.match(modelPricingError([base]), /生效单价/);
+});
+
+test("all five reviewed Gemini endpoints retain their positive-default fallback with actual tiers", () => {
+    for (const operation of ["image-to-video", "edit", "extend", "reference-to-video", "upscale"]) {
+        const base: AdminModelCost = { model: `google/gemini-omni-flash/v1.2/${operation}`, credits: 0, billingRule: "fal_actual", billingMode: "fal_actual", billingMultiplier: 1.5 };
+        const tier = { ...base, resolution: "720", credits: 3 };
+        assert.equal(activePriceRow([base, tier], base.model), true, operation);
+        assert.match(modelPricingError([base, tier]), /生效单价/, operation);
+        assert.equal(modelPricingError([{ ...base, credits: 2 }, tier]), "", operation);
+        assert.equal(modelPricingError([tier]), "", operation);
+    }
+});

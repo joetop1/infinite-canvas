@@ -37,7 +37,7 @@ type VideoSubmission struct {
 }
 
 type VideoGenerationInput struct {
-	BillingMode, BillingChannelFingerprint                                string
+	BillingRule, BillingMode, BillingChannelFingerprint                   string
 	BillingMultiplier                                                     float64
 	ParameterTranslationSnapshot                                          string
 	UserID, UserDisplayName, Model, ChannelID, UserChannelID, ChannelName string
@@ -108,7 +108,7 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 	stopCtx, cleanup, stopErr := CanvasTaskContext("video", input.UserID, task.ID)
 	if stopErr != nil {
 		if saved, found, err := repository.GetVideoTaskByID(task.ID); err == nil && found && saved.Status == "cancelled" {
-			if err := finalizeKnownUnsentCancelledGemini(input, task.ID); err != nil {
+			if err := finalizeKnownUnsentCancelledFalBilling(input, task.ID); err != nil {
 				return saved, true, err
 			}
 			if updated, ok, readErr := repository.GetVideoTaskByID(task.ID); readErr == nil && ok {
@@ -185,12 +185,12 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 		return task, true, fmt.Errorf("视频任务已保存，但更新提交状态失败：%w", err)
 	}
 	if !changed {
-		if canFinalizeCancelledGeminiRejection(input, result, submitErr) {
-			if err := finalizeKnownUnsentCancelledGemini(input, task.ID); err != nil {
+		if canFinalizeCancelledFalRejection(input, result, submitErr) {
+			if err := finalizeKnownUnsentCancelledFalBilling(input, task.ID); err != nil {
 				return task, true, err
 			}
-		} else if canRetainCancelledGeminiSubmission(input, result, submitErr) {
-			if _, err := repository.RetainCancelledGeminiSubmission(input.UserID, task.ID, input.Fingerprint, result.UpstreamTaskID, result.UpstreamVideoID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		} else if canRetainCancelledFalSubmission(input, result, submitErr) {
+			if _, err := repository.RetainCancelledFalSubmission(input.UserID, task.ID, input.Fingerprint, explicitFalBillingRecoveryModel(input), result.UpstreamTaskID, result.UpstreamVideoID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 				return task, true, fmt.Errorf("已取消任务的上游编号保存失败，请核对原请求：%w", err)
 			}
 		}
@@ -206,27 +206,37 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 
 // The result guard is deliberately stronger than "no task ID": a timeout can
 // also lack an ID even though the provider accepted and charged the request.
-func canFinalizeCancelledGeminiRejection(input VideoGenerationInput, result VideoSubmission, submitErr error) bool {
-	return isActualGeminiFamilySubmission(input) && submitErr == nil && result.Rejected && !result.Accepted && !result.ContentAvailable && strings.TrimSpace(result.UpstreamTaskID) == "" && strings.TrimSpace(result.UpstreamVideoID) == "" && strings.TrimSpace(result.VideoURL) == ""
+func canFinalizeCancelledFalRejection(input VideoGenerationInput, result VideoSubmission, submitErr error) bool {
+	return hasCancelledFalBillingRecovery(input) && submitErr == nil && result.Rejected && !result.Accepted && !result.ContentAvailable && strings.TrimSpace(result.UpstreamTaskID) == "" && strings.TrimSpace(result.UpstreamVideoID) == "" && strings.TrimSpace(result.VideoURL) == ""
 }
 
-func isActualGeminiFamilySubmission(input VideoGenerationInput) bool {
+func hasCancelledFalBillingRecovery(input VideoGenerationInput) bool {
+	if explicitFalBillingRecoveryModel(input) != "" {
+		return true
+	}
 	mode := GeminiFamilyContractMode(input.Model)
 	return mode != "" && input.Model == "google/gemini-omni-flash/v1.2/"+mode && input.BillingMode == "fal_actual"
 }
 
+func explicitFalBillingRecoveryModel(input VideoGenerationInput) string {
+	if input.BillingRule == model.BillingRuleFalActual && input.BillingMode == model.BillingRuleFalActual && input.BillingChannelFingerprint != "" {
+		return input.Model
+	}
+	return ""
+}
+
 // Both callers have positive evidence that no paid request remains possible:
 // cancellation was seen before invoking the callback, or it explicitly rejected.
-func finalizeKnownUnsentCancelledGemini(input VideoGenerationInput, taskID string) error {
-	if !isActualGeminiFamilySubmission(input) {
+func finalizeKnownUnsentCancelledFalBilling(input VideoGenerationInput, taskID string) error {
+	if !hasCancelledFalBillingRecovery(input) {
 		return nil
 	}
-	if _, err := repository.RefundCancelledGeminiBeforeSubmit(input.UserID, taskID, input.Fingerprint, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+	if _, err := repository.RefundCancelledFalBeforeSubmit(input.UserID, taskID, input.Fingerprint, explicitFalBillingRecoveryModel(input), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return fmt.Errorf("提交前取消的预扣返还失败，请稍后核对任务：%w", err)
 	}
 	return nil
 }
 
-func canRetainCancelledGeminiSubmission(input VideoGenerationInput, result VideoSubmission, submitErr error) bool {
-	return isActualGeminiFamilySubmission(input) && submitErr == nil && result.Accepted && !result.Rejected && strings.TrimSpace(result.UpstreamTaskID) != ""
+func canRetainCancelledFalSubmission(input VideoGenerationInput, result VideoSubmission, submitErr error) bool {
+	return hasCancelledFalBillingRecovery(input) && submitErr == nil && result.Accepted && !result.Rejected && strings.TrimSpace(result.UpstreamTaskID) != ""
 }

@@ -1,7 +1,8 @@
+import { modelBillingRule, officialPriceRuleError, priceResolutionKey } from "./pricing-rules";
 import type { ModelMetadata } from "@/lib/openrouter-catalog";
 import type { AdminModelCost, OfficialPriceRow } from "@/services/api/admin";
 
-export const priceResolutionKey = (value = "") => value.trim().toLowerCase().replace(/p$/, "");
+export { priceResolutionKey } from "./pricing-rules";
 export const priceRowKey = (row: { model: string; resolution?: string }) => `${row.model}:${priceResolutionKey(row.resolution)}`;
 
 type PriceResolutionOption = { value: string; label: string };
@@ -21,7 +22,7 @@ export function priceResolutionLabel(resolution: string) {
     return resolution;
 }
 
-export function reviewedVideoPriceOptions(channels: PriceContractChannel[], publishedChannels: PriceContractChannel[] = []) {
+export function reviewedVideoPriceOptions(channels: PriceContractChannel[], publishedChannels: PriceContractChannel[] = [], capability: "video" | "image" = "video") {
     const result = new Map<string, PriceResolutionOption[]>();
     for (const channel of channels) {
         if (channel.enabled === false) continue;
@@ -32,7 +33,7 @@ export function reviewedVideoPriceOptions(channels: PriceContractChannel[], publ
             const live = published ? published.modelMetadata?.[model]?.generation_contract : undefined;
             const saved = channel.modelMetadata?.[model]?.generation_contract;
             const contract = live && live.status !== "syncing" ? live : saved;
-            if (contract?.status !== "ready" || contract.capability !== "video") continue;
+            if (contract?.status !== "ready" || contract.capability !== capability) continue;
             const options = result.get(model) ?? [];
             for (const resolution of contract.bindings?.resolution?.values ?? []) {
                 if (typeof resolution !== "string" && typeof resolution !== "number") continue;
@@ -65,13 +66,22 @@ export function currentModelPrice(costs: AdminModelCost[], row: OfficialPriceRow
 export function currentInputImagePrice(costs: AdminModelCost[], row: OfficialPriceRow) {
     return currentModelRate(costs, row)?.inputImageCredits;
 }
-export function applyOfficialPrices(current: AdminModelCost[], rows: OfficialPriceRow[], multiplier: number, selected: string[]) {
+export function applyOfficialPrices(current: AdminModelCost[], rows: OfficialPriceRow[], multiplier: number, selected: string[]): AdminModelCost[] {
     if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 1000) throw new Error("售价倍率必须大于 0 且不超过 1000");
     const selectedKeys = new Set(selected);
+    for (const row of rows) {
+        if (selectedKeys.has(priceRowKey(row)) && row.canApply) {
+            const error = officialPriceRuleError(current, row);
+            if (error) throw new Error(`${row.model}：${error}`);
+        }
+    }
     const replacements = rows.filter((row) => selectedKeys.has(priceRowKey(row)) && row.canApply && row.usd !== undefined && Number.isFinite(row.usd) && row.usd >= 0 && (row.inputImageUsd === undefined || (Number.isFinite(row.inputImageUsd) && row.inputImageUsd >= 0)) && (row.inputTokenUsdPerMillion === undefined || (Number.isFinite(row.inputTokenUsdPerMillion) && row.inputTokenUsdPerMillion >= 0)));
     const actualModels = new Set(replacements.filter((row) => row.billingMode === "fal_actual").map((row) => row.model));
     for (const row of replacements) {
+        const rule = modelBillingRule(current, row.model);
         if (row.billingMode === "fal_actual" && priceCredits(row.usd!, multiplier) <= 0) throw new Error(`模型 ${row.model}（${row.resolution || "默认分辨率"}）的预扣秒价换算后为 0，请提高售价倍率后重试`);
+        if (rule && priceCredits(row.usd!, multiplier) <= 0) throw new Error(`模型 ${row.model} 的模板单价换算后为0，请提高售价倍率后重试`);
+        if (rule === "per_second_plus_input_image" && priceCredits(row.inputImageUsd!, multiplier) <= 0) throw new Error(`模型 ${row.model} 的输入图片附加费换算后为0，请提高售价倍率后重试`);
     }
     const actual = new Map<string, Pick<AdminModelCost, "billingMode" | "billingMultiplier" | "inputTokenCreditsPerMillion">>();
     const replacedModels = new Set(replacements.map((row) => row.model));
@@ -79,5 +89,9 @@ export function applyOfficialPrices(current: AdminModelCost[], rows: OfficialPri
     for (const row of replacements) if (row.billingMode === "fal_actual") actual.set(row.model, { billingMode: "fal_actual", billingMultiplier: multiplier, ...(row.inputTokenUsdPerMillion === undefined ? {} : { inputTokenCreditsPerMillion: priceCredits(row.inputTokenUsdPerMillion, multiplier) }) });
     const keys = new Set(replacements.map(priceRowKey));
     const next = [...current.filter((row) => !keys.has(priceRowKey(row)) && !(actualModels.has(row.model) && row.credits <= 0)), ...replacements.map((row) => ({ model: row.model, resolution: row.resolution, credits: priceCredits(row.usd!, multiplier), ...(row.inputImageUsd === undefined ? {} : { inputImageCredits: priceCredits(row.inputImageUsd, multiplier) }) }))];
-    return next.map((rate) => actual.has(rate.model) ? { ...rate, ...actual.get(rate.model) } : rate);
+    return next.map((rate) => {
+        const rule = modelBillingRule(current, rate.model);
+        const synced = actual.has(rate.model) ? { ...rate, ...actual.get(rate.model) } : rate;
+        return rule ? { ...synced, billingRule: rule } : synced;
+    });
 }

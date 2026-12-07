@@ -1648,13 +1648,22 @@ function WorkbenchPanel({
     const referenceMode = config.videoReferenceMode || (firstFrame || lastFrame ? "frames" : "omni");
     const pickerUsesFrames = Boolean(omniLimits) && referenceMode === "frames";
     const pickerReferences = { hasImageReferences: pickerUsesFrames ? Boolean(firstFrame || lastFrame) : Boolean(references.length || (!omniLimits && (firstFrame || lastFrame))), hasVideoReferences: !pickerUsesFrames && videoReferences.length > 0, hasAudioReferences: !pickerUsesFrames && audioReferences.length > 0 };
+    const frameReferencesEnabled = (!omniLimits || referenceMode === "frames") && (Boolean(config.videoWorkflowRef) || supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model })));
+    const frameCount = frameReferencesEnabled ? Number(Boolean(firstFrame)) + Number(Boolean(lastFrame)) : 0;
+    const templateInputImageCount = pickerUsesFrames ? frameCount : Math.min(references.length, 10) + frameCount;
     const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
-    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, inputImageCount: Number(pickerReferences.hasImageReferences) });
+    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, inputImageCount: Number(pickerReferences.hasImageReferences), templateInputImageCount });
     const billingRate = modelCreditRate(modelCosts, model, config.vquality);
     const actualBilling = billingRate?.billingMode === "fal_actual";
-    const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">{actualBilling ? geminiVideoUsesSourceDuration(model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算" : "预估"} <CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点{taskCount > 1 ? `（${taskCount} 个任务）` : ""}{actualBilling ? `；待官方完整账单 × ${billingRate?.billingMultiplier} 倍结算、多退少补，输入 Token 用量另以账单为准` : ""}</span> : null;
+    const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? (
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+            {actualBilling ? geminiVideoUsesSourceDuration(model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算" : "预估"}
+            {credits === null ? "待确认" : <><CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点</>}
+            {taskCount > 1 ? `（${taskCount} 个任务）` : ""}
+            {actualBilling ? `；待官方完整账单 × ${billingRate?.billingMultiplier} 倍结算、多退少补${!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}` : ""}
+        </span>
+    ) : null;
     const referenceModeControl = omniLimits ? <div className="space-y-2"><div className="text-xs opacity-65">生成方式</div><div className="flex gap-2">{(["frames", "omni"] as const).map((mode) => <Button key={mode} type={referenceMode === mode ? "primary" : "default"} onClick={() => updateConfig("videoReferenceMode", mode)}>{mode === "omni" ? "全能参考" : "首尾帧"}</Button>)}</div><div className="text-xs opacity-65">{referenceMode === "omni" ? `最多 ${omniLimits.images} 张图片、${omniLimits.videos} 个视频、${omniLimits.audios} 个音频；首尾帧不参与生成。` : "指定首帧后生成；普通参考素材不参与生成。"}</div></div> : null;
-    const frameReferencesEnabled = (!omniLimits || referenceMode === "frames") && (Boolean(config.videoWorkflowRef) || supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model })));
     const magi2 = !config.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(config, model) === "apimart";
     const referenceLimits = gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
         || (channelProtocolForConfig({ ...config, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")))) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;

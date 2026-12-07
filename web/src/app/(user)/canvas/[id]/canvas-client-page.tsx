@@ -4836,6 +4836,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                         onMoveReference={moveNodeReference}
                                         videoFrameOptions={videoFrameOptionsByNodeId.get(panelNode.id) || []}
                                         videoResourceOptions={videoResourceOptionsByNodeId.get(panelNode.id) || []}
+                                        readVideoBillingInput={(prompt) => buildNodeGenerationContext(panelNode.id, nodes, connections, prompt)}
                                         onPromptChange={handleNodePromptChange}
                                         onConfigChange={handleConfigNodeChange}
                                         onGenerate={(nodeId, mode, prompt) => {
@@ -4862,6 +4863,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                         inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
                                         videoFrameOptions={videoFrameOptionsByNodeId.get(contentNode.id) || []}
                                         videoResourceOptions={videoResourceOptionsByNodeId.get(contentNode.id) || []}
+                                        readVideoBillingInput={(prompt) => buildNodeGenerationContext(contentNode.id, nodes, connections, prompt)}
                                         onConfigChange={handleConfigNodeChange}
                                         onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
                                         onGenerate={(nodeId) => {
