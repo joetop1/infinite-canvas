@@ -25,9 +25,11 @@ export function useAdminSettingsScope() {
     return useSyncExternalStore<AdminSettingsScope>(subscribeToScope, getScope, () => "public");
 }
 
-export function setAdminSettingsScope(scope: AdminSettingsScope) {
+export function setAdminSettingsScope(scope: AdminSettingsScope, historyMode: "push" | "replace" = "replace") {
     const hash = `#${scope}`;
     if (window.location.hash === hash) return;
-    window.history.replaceState(window.history.state, "", hash);
+    // Keep Next's route state so Back can restore this page from another admin route.
+    const update = historyMode === "push" ? "pushState" : "replaceState";
+    window.history[update](window.history.state, "", hash);
     window.dispatchEvent(new Event(scopeChangeEvent));
 }

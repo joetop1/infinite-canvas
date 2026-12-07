@@ -4,16 +4,22 @@ import { AuditOutlined, FileTextOutlined, HomeOutlined, LogoutOutlined, PictureO
 import { Button, Flex, Layout, Menu, Typography, theme } from "antd";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
-import { useAdminSettingsScope, type AdminSettingsScope } from "@/hooks/use-admin-settings-scope";
+import { setAdminSettingsScope, useAdminSettingsScope, type AdminSettingsScope } from "@/hooks/use-admin-settings-scope";
 import { adminLayoutStyle } from "@/lib/app-theme";
 import { useUserStore } from "@/stores/use-user-store";
 
 const settingsPath = "/admin/settings";
 const settingsScopeLabels: Record<AdminSettingsScope, string> = { public: "公开配置", private: "私有配置" };
+
+function selectSettingsScope(event: MouseEvent<HTMLAnchorElement>, scope: AdminSettingsScope) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    setAdminSettingsScope(scope, "push");
+}
 
 const adminMenus = [
     { key: "/admin/users", icon: <UserOutlined />, label: "用户管理" },
@@ -108,7 +114,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                                     return {
                                         key,
                                         label: pathname === settingsPath
-                                            ? <a href={`#${scope}`} style={linkStyle} aria-current={activeKey === key ? "location" : undefined}>{label}</a>
+                                            ? <a href={`#${scope}`} onClick={(event) => selectSettingsScope(event, scope)} style={linkStyle} aria-current={activeKey === key ? "location" : undefined}>{label}</a>
                                             : <Link href={key} style={linkStyle}>{label}</Link>,
                                         style: adminLayoutStyle.menuItem,
                                     };
