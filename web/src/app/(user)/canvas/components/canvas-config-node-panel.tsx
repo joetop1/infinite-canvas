@@ -3,6 +3,7 @@
 import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/lib/seed-audio-video-translation";
 import type { ReferenceVideo } from "@/types/media";
 import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 
 import type { CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Video } from "lucide-react";
@@ -44,6 +45,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const sourceVideos = videoTranslation ? readVideoBillingInput("").referenceVideos : undefined;
     const sourceDurationMs = sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
+    const videoPolicy = mode === "video" ? modelMetadataForConfig(config, config.model)?.generation_contract : undefined;
     const credits = requestCreditCost({
         channelMode: config.channelMode,
         modelCosts,
@@ -54,6 +56,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
         requestCount: mode === "image" ? count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
         sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
+        videoPolicy,
+        inputVideoCount: videoPolicy?.mediaLimits?.videos ? readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "").referenceVideos.length : undefined,
         inputImageCount: Number(inputSummary.imageCount > 0 || Boolean(node.metadata?.firstFrameNodeId)),
         templateInputImageCount: () => estimateCanvasVideoInputImages({ ...config, videoReferenceMode: node.metadata?.videoReferenceMode }, readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "")),
     });

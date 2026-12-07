@@ -30,6 +30,9 @@ func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, n
 	if IsReplicateChannel(channel) {
 		input, _ = input["input"].(map[string]any)
 	}
+	if policy, ok := configuredVideoPolicy(channel, name); ok {
+		return checkVideoPolicyMedia(ctx, entry, policy, input)
+	}
 	timeout := 30 * time.Second
 	if family {
 		timeout = 4 * time.Minute

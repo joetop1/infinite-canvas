@@ -18,6 +18,10 @@ type MediaContract struct {
 	ReferenceMinSeconds   float64                       `json:"referenceMinSeconds,omitempty"`
 	ReferenceMaxSeconds   float64                       `json:"referenceMaxSeconds,omitempty"`
 	ReferenceTotalSeconds float64                       `json:"referenceTotalSeconds,omitempty"`
+
+	MediaLimits          map[string]VideoPolicyMediaLimits `json:"mediaLimits,omitempty"`
+	AutoOutputSeconds    float64                           `json:"autoOutputSeconds,omitempty"`
+	VideoInputMultiplier float64                           `json:"videoInputMultiplier,omitempty"`
 }
 
 type MediaContractField struct {

@@ -58,7 +58,16 @@ func mediaContractKey(channel model.ModelChannel, name string) string {
 	if IsReplicateChannel(channel) {
 		provider = "replicate:" + strings.TrimRight(channel.BaseURL, "/")
 	}
-	return provider + ":" + mediaContractModelID(channel, name)
+	key := provider + ":" + mediaContractModelID(channel, name)
+	if policy, ok := configuredVideoPolicy(channel, name); ok {
+		encoded, _ := json.Marshal(policy)
+		sum := sha256.Sum256(encoded)
+		key += ":policy:" + hex.EncodeToString(sum[:])
+		if err := validateVideoPolicy(channel, name, policy); err != nil {
+			key += ":unavailable"
+		}
+	}
+	return key
 }
 
 func mediaContractModelID(channel model.ModelChannel, name string) string {
@@ -358,9 +367,20 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 		entry.Description.ReferenceMaxSeconds = policy.ReferenceMaxSeconds
 		entry.Description.ReferenceTotalSeconds = policy.ReferenceTotalSeconds
 	}
+	if policy, ok := configuredVideoPolicy(channel, name); ok {
+		if err := validateVideoPolicy(channel, name, policy); err != nil {
+			return fail(err.Error())
+		}
+		if err := applyVideoPolicyToContract(&entry.Description, policy); err != nil {
+			return fail(err.Error())
+		}
+		// Consumers also invalidate cached form options when the configured rules change.
+		sum := sha256.Sum256([]byte(entry.Description.Revision + "\x00" + mediaContractKey(channel, name)))
+		entry.Description.Revision = hex.EncodeToString(sum[:])
+	}
 	// The reviewed extend endpoint accepts any source duration and only conditions
 	// on the last ten seconds. Other video models still need an explicit limit.
-	if entry.Description.Bindings["videos"].Name != "" && entry.Description.ReferenceMaxSeconds == 0 && mode != "extend" {
+	if entry.Description.Bindings["videos"].Name != "" && entry.Description.ReferenceMaxSeconds == 0 && entry.Description.MediaLimits["videos"].MaxSeconds == 0 && mode != "extend" {
 		return fail("参考视频的业务限制尚未核对，需完成适配后启用")
 	}
 	entry.Description.Status, entry.Description.Reason = "ready", ""

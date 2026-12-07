@@ -179,6 +179,23 @@ export async function deleteAdminAsset(token: string, id: string) {
     return apiDelete<boolean>(`/api/admin/assets/${encodeURIComponent(id)}`, token);
 }
 
+export type AdminVideoMaterialLimit = {
+    maxItems?: number;
+    minSeconds?: number;
+    maxSeconds?: number;
+    totalSeconds?: number;
+    maxBytes?: number;
+};
+
+export type AdminVideoModelPolicy = {
+    autoOutputSeconds?: number;
+    videoInputMultiplier?: number;
+    images?: AdminVideoMaterialLimit;
+    videos?: AdminVideoMaterialLimit;
+    audios?: AdminVideoMaterialLimit;
+    officialPricing: { kind: "fal_video_token"; resolutions: string[] };
+};
+
 export type AdminModelChannel = {
     strictContracts?: boolean;
     id: string;
@@ -189,6 +206,7 @@ export type AdminModelChannel = {
     models: string[];
     modelCapabilities?: ModelCapabilities;
     modelMetadata?: ModelMetadata;
+    videoPolicies?: Record<string, AdminVideoModelPolicy>;
     parameterTranslation?: string;
     weight: number;
     timeout: number;
@@ -411,7 +429,7 @@ export async function measureAdminStorageProvider(token: string, payload: { inde
     return apiPost<StorageCapacityResult>("/api/admin/storage/measure", payload, token);
 }
 
-export type OfficialPriceRow = { model: string; resolution: string; usd?: number; inputImageUsd?: number; billingMode?: "fal_actual"; billingRule?: "fal_actual_source_video"; inputTokenUsdPerMillion?: number; unit: string; canApply: boolean; reason?: string; details?: string; source: string };
+export type OfficialPriceRow = { model: string; resolution: string; usd?: number; inputImageUsd?: number; billingMode?: "fal_actual"; billingRule?: "fal_actual" | "fal_actual_source_video"; inputTokenUsdPerMillion?: number; unit: string; canApply: boolean; reason?: string; details?: string; source: string };
 export async function fetchChannelPrices(token: string, payload: AdminChannelActionRequest) {
     return apiPost<OfficialPriceRow[]>("/api/admin/settings/channel-prices", payload, token);
 }

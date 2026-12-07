@@ -17,34 +17,39 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
     const { message } = App.useApp();
     const channels: AdminModelChannel[] = Form.useWatch(["private", "channels"], { form, preserve: true }) || [];
     const costs: AdminModelCost[] = Form.useWatch(["public", "modelChannel", "modelCosts"], { form, preserve: true }) || [];
+    const allowedModels: string[] = Form.useWatch(["public", "modelChannel", "availableModels"], { form, preserve: true }) || [];
     const savedMultiplier = Form.useWatch(["private", "pricingMultiplier"], { form, preserve: true }) ?? 1.5;
     const [open, setOpen] = useState(false);
     const [channelIndex, setChannelIndex] = useState<number>();
+    const [modelScope, setModelScope] = useState<string[]>([]);
     const [multiplier, setMultiplier] = useState(1.5);
     const [rows, setRows] = useState<OfficialPriceRow[]>([]);
     const [selected, setSelected] = useState<string[]>([]);
     const [loading, setLoading] = useState(false);
     const [fetchedAt, setFetchedAt] = useState("");
     const choices = channels.flatMap((channel, index) => (channel.protocol === "fal" && channel.enabled !== false ? [{ label: channel.name || `Fal 渠道 ${index + 1}`, value: index }] : []));
+    const channel = channelIndex === undefined ? undefined : channels[channelIndex];
+    const modelOptions = [...new Set(channel?.models ?? [])].filter((name) => !allowedModels.length || allowedModels.includes(name));
     const validMultiplier = Number.isFinite(multiplier) && multiplier > 0 && multiplier <= 1000;
     const previewRows = rows.map((row) => {
         const error = officialPriceRuleError(costs, row);
         return error ? { ...row, canApply: false, reason: error } : row;
     });
 
+    const clearPreview = () => {
+        setRows([]);
+        setSelected([]);
+        setFetchedAt("");
+    };
     const load = async () => {
-        if (!token || channelIndex === undefined) return;
-        const channel = channels[channelIndex];
-        const allowed: string[] = form.getFieldValue(["public", "modelChannel", "availableModels"]) || [];
-        const models = [...new Set(channel.models)].filter((name) => !allowed.length || allowed.includes(name));
+        if (!token || !channel || channelIndex === undefined) return;
+        const models = modelScope.length ? modelOptions.filter((name) => modelScope.includes(name)) : modelOptions;
         if (!models.length) {
             message.info("当前渠道没有已公开的模型");
             return;
         }
         setLoading(true);
-        setRows([]);
-        setSelected([]);
-        setFetchedAt("");
+        clearPreview();
         const result: OfficialPriceRow[] = [];
         try {
             for (let start = 0; start < models.length; start += 10) {
@@ -83,9 +88,8 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                     onClick={() => {
                         setMultiplier(savedMultiplier);
                         setChannelIndex(choices[0]?.value);
-                        setRows([]);
-                        setSelected([]);
-                        setFetchedAt("");
+                        setModelScope([]);
+                        clearPreview();
                         setOpen(true);
                     }}
                 >
@@ -121,9 +125,24 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                         className="!w-56"
                         onChange={(value) => {
                             setChannelIndex(value);
-                            setRows([]);
-                            setSelected([]);
-                            setFetchedAt("");
+                            setModelScope([]);
+                            clearPreview();
+                        }}
+                    />
+                    <Select
+                        aria-label="同步价格的模型"
+                        mode="multiple"
+                        showSearch
+                        allowClear
+                        maxTagCount={2}
+                        value={modelScope}
+                        options={modelOptions.map((name) => ({ label: name, value: name }))}
+                        placeholder="全部公开模型"
+                        disabled={loading || !modelOptions.length}
+                        className="!min-w-60"
+                        onChange={(value) => {
+                            setModelScope(value);
+                            clearPreview();
                         }}
                     />
                     <label className="flex items-center gap-2">

@@ -218,6 +218,11 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 	if err := entry.Schema.Validate(out); err != nil {
 		return nil, fmt.Errorf("模型参数不符合官方规范：%s", contractValidationMessage(err))
 	}
+	if policy, ok := configuredVideoPolicy(channel, name); ok {
+		if err := validateVideoPolicyInput(entry.Description, policy, out); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 

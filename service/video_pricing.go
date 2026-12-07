@@ -141,6 +141,14 @@ func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name
 	if IsSeedAudioVideoTranslation(name) || rule == model.BillingRuleFalActualSourceVideo {
 		return VideoBillingQuote{}, safeMessageError{message: "请使用已适配的源视频时长核验及官方账单计费流程"}
 	}
+	if path := mediaContractModelID(channel, name); channel.VideoPolicies[path].OfficialPricing.Kind != "" {
+		if path != name {
+			return VideoBillingQuote{}, safeMessageError{message: "已配置视频规则的模型需要使用无参数覆写的完整端点"}
+		}
+		if rule != model.BillingRuleFalActual {
+			return VideoBillingQuote{}, safeMessageError{message: "请先同步并保存该模型的官方账单计费价格"}
+		}
+	}
 	if rule != "" {
 		defer func() {
 			if resultErr != nil {

@@ -12,6 +12,7 @@ import { EditorView } from "@uiw/react-codemirror";
 
 import { activePriceRow, billingRuleOptionsForModel, changeModelBillingRule, modelBillingRule, modelPricingError, normalizeModelCosts, priceUnit, usesPriceTiers } from "./pricing-rules";
 import { OfficialPriceSync } from "./components/official-price-sync";
+import { VideoPolicySettings } from "./components/video-policy-settings";
 import { hasModelPriceResolution, priceResolutionKey, priceResolutionLabel, reviewedVideoPriceOptions } from "./official-price-sync";
 import { resolveAnnouncements } from "@/lib/announcements";
 import { AnnouncementSettingsFields } from "./components/announcement-settings-fields";
@@ -114,6 +115,7 @@ export default function AdminSettingsPage() {
         const reviewed = (modelBillingRule(modelCosts, model) === "per_image" ? reviewedImagePriceOptions : reviewedPriceOptions).get(model);
         return reviewed?.length ? reviewed : modelBillingRule(modelCosts, model) === "per_image" ? ["1k", "2k", "4k"].map((value) => ({ value, label: value.toUpperCase() })) : fallbackPriceResolutionOptions(model);
     };
+    const hasVideoPolicy = (model: string) => channels.some((channel) => channel.enabled && channel.videoPolicies?.[model]);
     const tiersForModel = (model: string) => usesPriceTiers(modelBillingRule(modelCosts, model), publicVideoModels.has(model));
     const updateBillingRule = (model: string, rule: AdminBillingRule | "") => {
         const next = changeModelBillingRule(form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [], model, rule);
@@ -303,7 +305,7 @@ export default function AdminSettingsPage() {
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
-        const channel = normalizeChannel(isWorkflowProtocol(values.protocol) ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values } : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation"), modelMetadata: channelForm.getFieldValue("modelMetadata") });
+        const channel = normalizeChannel(isWorkflowProtocol(values.protocol) ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values } : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation"), modelMetadata: channelForm.getFieldValue("modelMetadata"), videoPolicies: channelForm.getFieldValue("videoPolicies") });
         if (channel.protocol === "runninghub" && (!channel.baseUrl.trim() || (!channel.apiKey.trim() && editingChannelIndex === null))) {
             message.error("请填写 RunningHub Base URL 和积分 API Key");
             return;
@@ -536,6 +538,10 @@ export default function AdminSettingsPage() {
                                         children: (
                                             <div>
                                                 <Typography.Title level={5}>模型／工作流算力点</Typography.Title>
+                                                <VideoPolicySettings privateJsonMode={editorMode.private === "json"} onApply={(next) => {
+                                                    form.setFieldValue(["private", "channels"], next);
+                                                    setChannels(next);
+                                                }} />
                                                 <OfficialPriceSync onApply={(next, multiplier) => {
                                                     setModelCosts(next);
                                                     setJsonText(previous => {
@@ -618,7 +624,7 @@ export default function AdminSettingsPage() {
                                                                         <span className="flex h-8 items-center rounded-r-md border border-l-0 border-stone-200 bg-stone-50 px-3 text-sm text-stone-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300">
                                                                             {priceUnit(item.billingRule, publicVideoModels.has(item.model), item.billingMode === "fal_actual")}
                                                                         </span>
-                                                                    </Space.Compact>{!activePriceRow(modelCosts, item.model, item.resolution) ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.kind === "model" ? "此模板按分辨率计费，默认价不参与计费，原值保留。" : "此模板不使用该价格行，原值保留。"}</div> : null}{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "按核验后的源视频时长预扣" : "预扣估算，可调整；不含精确输入 Token 用量"}</div> : null}</div>
+                                                                    </Space.Compact>{!activePriceRow(modelCosts, item.model, item.resolution) ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.kind === "model" ? "此模板按分辨率计费，默认价不参与计费，原值保留。" : "此模板不使用该价格行，原值保留。"}</div> : null}{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "按核验后的源视频时长预扣" : hasVideoPolicy(item.model) ? "官方估算秒价，按视频规则计算预扣" : "预扣估算，可调整；不含精确输入 Token 用量"}</div> : null}</div>
                                                                 )
                                                             ),
                                                         },
@@ -626,8 +632,8 @@ export default function AdminSettingsPage() {
                                                             title: "计费方式",
                                                             width: 250,
                                                             render: (_, item) => item.kind === "add" ? null : <div className="space-y-2">
-                                                                {item.kind === "model" ? <><Select<AdminBillingRule | ""> aria-label={`${item.model} 计费模板`} className="!w-full" value={item.billingRule || ""} options={billingRuleOptionsForModel(item.model)} onChange={(value) => updateBillingRule(item.model, value)} /><div className="text-xs text-[var(--ant-color-text-secondary)]">同模型所有档位共用模板。主动切换会清除不适用的附加费、倍率及 Token 设置，保留单价与原档位。</div></> : item.kind === "resolution" ? <span className="text-xs text-[var(--ant-color-text-secondary)]">沿用模型模板</span> : "沿用现有规则"}
-                                                                {item.billingMode === "fal_actual" ? <><Tag color="processing">官方实际账单结算</Tag>{item.kind === "model" ? <label className="flex items-center gap-2 text-xs">独立倍率<InputNumber aria-label={`${item.model} 实际账单倍率`} min={0.0001} max={1000} precision={4} value={item.billingMultiplier} placeholder="必填" onChange={(value) => updateBillingMultiplier(item.model, value)} /></label> : <span className="text-xs"> × {item.billingMultiplier} 倍</span>}<div className="text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "以源视频时长计算预扣。最终按官方账单乘以独立倍率，多退少补。" : "仅用于有明确输出时长、分辨率的已审核 Fal 视频模型；秒价只作预扣估算，最终按完整官方账单多退少补，倍率单独保存。"}</div>{item.inputTokenCreditsPerMillion !== undefined ? <div className="text-xs text-[var(--ant-color-text-secondary)]">输入 Token 参考：{item.inputTokenCreditsPerMillion} 点 / 百万</div> : null}</> : null}
+                                                                {item.kind === "model" ? <><Select<AdminBillingRule | ""> aria-label={`${item.model} 计费模板`} className="!w-full" value={item.billingRule || ""} options={billingRuleOptionsForModel(item.model, hasVideoPolicy(item.model))} onChange={(value) => updateBillingRule(item.model, value)} /><div className="text-xs text-[var(--ant-color-text-secondary)]">同模型所有档位共用模板。主动切换会清除不适用的附加费、倍率及 Token 设置，保留单价与原档位。</div></> : item.kind === "resolution" ? <span className="text-xs text-[var(--ant-color-text-secondary)]">沿用模型模板</span> : "沿用现有规则"}
+                                                                {item.billingMode === "fal_actual" ? <><Tag color="processing">官方实际账单结算</Tag>{item.kind === "model" ? <label className="flex items-center gap-2 text-xs">独立倍率<InputNumber aria-label={`${item.model} 实际账单倍率`} min={0.0001} max={1000} precision={4} value={item.billingMultiplier} placeholder="必填" onChange={(value) => updateBillingMultiplier(item.model, value)} /></label> : <span className="text-xs"> × {item.billingMultiplier} 倍</span>}<div className="text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "以源视频时长计算预扣。最终按官方账单乘以独立倍率，多退少补。" : hasVideoPolicy(item.model) ? "按已配置的视频规则预扣，最终按完整官方账单乘以独立倍率结算。" : "仅用于有明确输出时长、分辨率的已审核 Fal 视频模型；秒价只作预扣估算，最终按完整官方账单多退少补，倍率单独保存。"}</div>{item.inputTokenCreditsPerMillion !== undefined ? <div className="text-xs text-[var(--ant-color-text-secondary)]">输入 Token 参考：{item.inputTokenCreditsPerMillion} 点 / 百万</div> : null}</> : null}
                                                             </div>,
                                                         },
                                                         {
@@ -1424,6 +1430,7 @@ function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChan
         models: item.models || [],
         modelCapabilities: item.modelCapabilities || {},
         modelMetadata: item.modelMetadata || {},
+        ...(item.protocol === "fal" && item.videoPolicies ? { videoPolicies: Object.fromEntries(Object.entries(item.videoPolicies).filter(([name]) => item.models?.includes(name))) } : {}),
         strictContracts: item.strictContracts === true,
         parameterTranslation: item.parameterTranslation || "",
         uploadApiKey: item.uploadApiKey || "",

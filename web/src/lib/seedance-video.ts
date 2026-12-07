@@ -1,6 +1,7 @@
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
+import type { MediaContract } from "@/lib/openrouter-catalog";
 
 export const SEEDANCE_REFERENCE_LIMITS = {
     images: 10,
@@ -22,6 +23,22 @@ export const ARK_SEEDANCE_REFERENCE_LIMITS = {
     maxDurationMs: 30_000,
     totalDurationMs: 30_000,
 };
+
+export function configuredVideoReferenceLimits(contract?: MediaContract) {
+    if (contract?.status !== "ready" || !contract.mediaLimits) return;
+    const { images, videos, audios } = contract.mediaLimits;
+    return {
+        ...SEEDANCE_REFERENCE_LIMITS,
+        images: images?.maxItems ?? 0,
+        videos: videos?.maxItems ?? 0,
+        audios: audios?.maxItems ?? 0,
+        imageMaxBytes: images?.maxBytes ?? SEEDANCE_REFERENCE_LIMITS.imageMaxBytes,
+        videoMaxBytes: videos?.maxBytes ?? SEEDANCE_REFERENCE_LIMITS.videoMaxBytes,
+        audioMaxBytes: audios?.maxBytes ?? SEEDANCE_REFERENCE_LIMITS.audioMaxBytes,
+        maxDurationMs: (audios?.maxSeconds ?? SEEDANCE_REFERENCE_LIMITS.maxDurationMs / 1000) * 1000,
+        totalDurationMs: (audios?.totalSeconds ?? SEEDANCE_REFERENCE_LIMITS.totalDurationMs / 1000) * 1000,
+    };
+}
 
 export const seedanceResolutionOptions = [
     { value: "480p", label: "480p" },

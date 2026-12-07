@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,12 +30,39 @@ func explicitVideoBillingQuote(costs []model.ModelCost, channel model.ModelChann
 		return quote, err
 	}
 	durationField := entry.Description.Bindings["duration"]
-	duration, err := strconv.ParseFloat(contractText(input[durationField.Name]), 64)
+	durationText := contractText(input[durationField.Name])
+	duration, err := strconv.ParseFloat(durationText, 64)
+	policy, configured := channel.VideoPolicies[name]
+	if configured && rule == model.BillingRuleFalActual && durationText == "auto" && policy.AutoOutputSeconds > 0 {
+		duration, err = policy.AutoOutputSeconds, nil
+	}
 	if durationField.Name == "" || err != nil || math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 {
 		return quote, fmt.Errorf("此计费规则需要可核对的实际输出秒数，尚未调用模型")
 	}
 	resolution := contractText(input[entry.Description.Bindings["resolution"].Name])
 	byResolution := rule == model.BillingRulePerSecondByResolution || (rule == model.BillingRulePerSecondPlusInputImage || rule == model.BillingRuleFalActual) && modelHasResolutionPrices(costs, name)
+	if configured {
+		if err := validateVideoPolicy(channel, name, policy); err != nil {
+			return quote, err
+		}
+		byResolution = true
+		if !slices.ContainsFunc(policy.OfficialPricing.Resolutions, func(tier string) bool {
+			return normalizeBillingResolution(tier) == normalizeBillingResolution(resolution)
+		}) {
+			return quote, fmt.Errorf("所选分辨率未配置官方预扣档位")
+		}
+		if count := len(contractReferences(input[entry.Description.Bindings["videos"].Name])); count > 0 {
+			if policy.Videos == nil || count > policy.Videos.MaxItems {
+				return quote, fmt.Errorf("参考视频超出已配置的素材限制")
+			}
+			// Reserve from the reviewed input limit. The source is checked before
+			// submission and the final charge uses the complete Fal bill.
+			duration += min(policy.Videos.TotalSeconds, float64(count)*policy.Videos.MaxSeconds)
+			if policy.VideoInputMultiplier > 0 {
+				duration *= policy.VideoInputMultiplier
+			}
+		}
+	}
 	if rule == model.BillingRuleFalActual {
 		if strings.ContainsAny(name, "?#") {
 			return quote, fmt.Errorf("官方账单计费需要完整且不带查询参数的官方模型端点")

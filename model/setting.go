@@ -32,9 +32,35 @@ type ModelChannel struct {
 	WorkflowDir     string          `json:"workflowDir,omitempty"`
 	Workflows       []WorkflowEntry `json:"workflows,omitempty"`
 
-	ModelMetadata        map[string]json.RawMessage `json:"modelMetadata,omitempty"`
-	ModelCapabilities    map[string]string          `json:"modelCapabilities,omitempty"`
-	ParameterTranslation string                     `json:"parameterTranslation,omitempty"`
+	ModelMetadata        map[string]json.RawMessage  `json:"modelMetadata,omitempty"`
+	ModelCapabilities    map[string]string           `json:"modelCapabilities,omitempty"`
+	ParameterTranslation string                      `json:"parameterTranslation,omitempty"`
+	VideoPolicies        map[string]VideoModelPolicy `json:"videoPolicies,omitempty"`
+}
+
+// VideoModelPolicy applies to one exact Fal endpoint in a system channel.
+type VideoModelPolicy struct {
+	AutoOutputSeconds    float64                    `json:"autoOutputSeconds,omitempty"`
+	VideoInputMultiplier float64                    `json:"videoInputMultiplier,omitempty"`
+	Images               *VideoPolicyMediaLimits    `json:"images,omitempty"`
+	Videos               *VideoPolicyMediaLimits    `json:"videos,omitempty"`
+	Audios               *VideoPolicyMediaLimits    `json:"audios,omitempty"`
+	OfficialPricing      VideoPolicyOfficialPricing `json:"officialPricing"`
+}
+
+type VideoPolicyMediaLimits struct {
+	MaxItems     int     `json:"maxItems"`
+	MinSeconds   float64 `json:"minSeconds,omitempty"`
+	MaxSeconds   float64 `json:"maxSeconds,omitempty"`
+	TotalSeconds float64 `json:"totalSeconds,omitempty"`
+	MaxBytes     int64   `json:"maxBytes"`
+}
+
+const VideoPriceMappingFalToken = "fal_video_token"
+
+type VideoPolicyOfficialPricing struct {
+	Kind        string   `json:"kind"`
+	Resolutions []string `json:"resolutions"`
 }
 
 type WorkflowFieldMapping struct {

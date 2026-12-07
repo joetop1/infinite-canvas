@@ -29,6 +29,27 @@ test("apply only selected supported prices and retain manual or unselected tiers
     assert.equal(current[0].credits, 75);
     assert.deepEqual(applyOfficialPrices(current, [row], 2, []), current);
 });
+
+test("mapped official video tiers enable actual settlement only on selected models", () => {
+    const legacy = [
+        { model: "old", resolution: "", credits: 2.25, billingRule: "fal_actual_source_video" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5 },
+        { model: "wan", resolution: "720", credits: 30, billingRule: "per_second_by_resolution" as const },
+    ];
+    const models = ["image-to-video", "reference-to-video", "text-to-video"].map((name) => `provider/flash/${name}`);
+    const rows = [...models, "provider/not-selected"].flatMap((model) => [
+        { ...row, model, resolution: "480p", usd: 0.1345, billingRule: "fal_actual" as const, billingMode: "fal_actual" as const },
+        { ...row, model, resolution: "720p", usd: 0.3024, billingRule: "fal_actual" as const, billingMode: "fal_actual" as const },
+    ]);
+    const selected = rows.filter((price) => models.includes(price.model)).map(priceRowKey);
+    const result = applyOfficialPrices(legacy, rows, 1.5, selected);
+    assert.deepEqual(result.slice(0, 2), legacy);
+    assert.deepEqual(result.slice(2), models.flatMap((model) => [
+        { model, resolution: "480p", credits: 20.18, billingRule: "fal_actual", billingMode: "fal_actual", billingMultiplier: 1.5 },
+        { model, resolution: "720p", credits: 45.36, billingRule: "fal_actual", billingMode: "fal_actual", billingMultiplier: 1.5 },
+    ]));
+    const conflicting = { ...rows[0], model: "wan", resolution: "720p" };
+    assert.throws(() => applyOfficialPrices(legacy, [conflicting], 1.5, [priceRowKey(conflicting)]), /请核对模型计费模板/);
+});
 test("zero price stays zero; default last row and tier first row match backend billing", () => {
     const current = [
         { model: "wan", credits: 1 },
@@ -140,4 +161,15 @@ test("price options prefer refreshed contracts, combine enabled channels, and do
     assert.equal(reviewedVideoPriceOptions([pending]).has(model), false);
     const invalidated = { ...published, modelMetadata: { [model]: { generation_contract: videoContract([], "unadapted") } } };
     assert.equal(reviewedVideoPriceOptions([stale], [invalidated]).has(model), false);
+});
+
+test("reviewed draft policy supplies only mapped resolutions when the published contract is stale", () => {
+    const model = "provider/reference-to-video";
+    const channel = {
+        id: "fal", protocol: "fal", baseUrl: "https://queue.fal.run", models: [model],
+        modelMetadata: { [model]: { generation_contract: videoContract(["480p", "720p", "1080p"]) } },
+        videoPolicies: { [model]: { officialPricing: { kind: "fal_video_token" as const, resolutions: ["480", "720"] } } },
+    };
+    const published = { ...channel, modelMetadata: { [model]: { generation_contract: videoContract([], "unadapted") } } };
+    assert.deepEqual(reviewedVideoPriceOptions([channel], [published]).get(model)?.map((option) => option.value), ["480", "720"]);
 });

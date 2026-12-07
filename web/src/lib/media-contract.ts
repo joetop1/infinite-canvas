@@ -27,9 +27,15 @@ export function mediaContractReferenceError(metadata: ProviderModelMetadata | un
         const max = fields[role]?.maxItems;
         if (max && items.length > max) return `${label}最多支持 ${max} 份`;
     }
-    for (const [label, items] of [["参考视频", input.videoReferences], ["参考音频", input.audioReferences]] as const) {
-        if (contract.referenceMaxSeconds && items.some((item) => !item.durationMs || item.durationMs < (contract.referenceMinSeconds || 0) * 1000 || item.durationMs > contract.referenceMaxSeconds! * 1000)) return `${label}每段需要在 ${contract.referenceMinSeconds || 0}–${contract.referenceMaxSeconds} 秒之间`;
-        if (contract.referenceTotalSeconds && items.reduce((sum, item) => sum + (item.durationMs || 0), 0) > contract.referenceTotalSeconds * 1000) return `${label}总时长不能超过 ${contract.referenceTotalSeconds} 秒`;
+    const imageCap = contract.mediaLimits?.images?.maxItems;
+    if (imageCap && input.references.length + Number(Boolean(input.firstFrame)) + Number(Boolean(input.lastFrame)) > imageCap) return `参考图片（含首尾帧）最多支持 ${imageCap} 份`;
+    for (const [role, label, items] of [["videos", "参考视频", input.videoReferences], ["audios", "参考音频", input.audioReferences]] as const) {
+        const limits = contract.mediaLimits?.[role];
+        const min = limits?.minSeconds ?? contract.referenceMinSeconds ?? 0;
+        const max = limits?.maxSeconds ?? contract.referenceMaxSeconds;
+        const total = limits?.totalSeconds ?? contract.referenceTotalSeconds;
+        if (max && items.some((item) => !item.durationMs || item.durationMs < min * 1000 || item.durationMs > max * 1000)) return `${label}每段需要在 ${min}–${max} 秒之间`;
+        if (total && items.reduce((sum, item) => sum + (item.durationMs || 0), 0) > total * 1000) return `${label}总时长不能超过 ${total} 秒`;
     }
     if (input.lastFrame && !fields.last_frame) return "此模型没有已适配的尾帧参数";
     return "";

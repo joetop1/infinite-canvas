@@ -111,3 +111,14 @@ test("source video estimate uses measured clip length instead of generation defa
     assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: -1 }), null);
     assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: 60, modelCosts: [{ model, credits: 2.25 }] }), null);
 });
+
+test("configured estimates use the automatic duration and bounded input video seconds", () => {
+    const model = "bytedance/seedance-2.5/flash/reference-to-video";
+    const rate = { model, resolution: "720p", credits: 45.36, billingRule: "fal_actual" as const };
+    const estimate = { ...options, model, modelCosts: [rate], resolution: "720p", seconds: 8 };
+    const videoPolicy = { autoOutputSeconds: 30, videoInputMultiplier: 0.614, mediaLimits: { videos: { maxItems: 5, maxSeconds: 30.2, totalSeconds: 30.2 } } };
+    assert.equal(requestCreditCost({ ...estimate, videoPolicy, inputVideoCount: 2 }), 1063.91);
+    assert.equal(requestCreditCost({ ...estimate, videoPolicy, inputVideoCount: 6 }), null);
+    assert.equal(requestCreditCost({ ...estimate, videoPolicy, seconds: "auto" }), 1360.8);
+    assert.equal(requestCreditCost({ ...estimate, inputVideoCount: 2 }), 362.88);
+});

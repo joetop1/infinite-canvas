@@ -182,12 +182,14 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			return prepared, err
 		}
 	}
+	policy := channel.VideoPolicies[modelName]
 	task, created, err := service.SubmitVideoGeneration(r.Context(), service.VideoGenerationInput{
 		UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username), Model: modelName,
 		ChannelID: channel.ID, UserChannelID: userChannelID, ChannelName: channel.Name,
 		Source: readVideoTaskSource(r), SourceID: readVideoTaskSourceID(r), ClientTaskID: clientTaskID,
 		Fingerprint: hex.EncodeToString(fingerprint[:]), Seconds: seconds, Size: size, Preflight: preflight,
 		RequestBody: logContext.RequestBody, BillingPath: upstreamPath, Credits: credits,
+		VerifyConfiguredMedia: policy.Images != nil || policy.Videos != nil || policy.Audios != nil,
 		BillingRule: billingQuote.BillingRule, BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
 	}, func(ctx context.Context) (service.VideoSubmission, error) {
 		siteHosts := []string{r.Host, r.Header.Get("X-Forwarded-Host")}

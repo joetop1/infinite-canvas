@@ -15,11 +15,11 @@ export const billingRuleOptions: Array<{ value: AdminBillingRule | ""; label: st
     { value: "fal_actual_source_video", label: "源视频时长预扣 · 官方账单" },
 ];
 
-export function billingRuleOptionsForModel(model: string) {
+export function billingRuleOptionsForModel(model: string, configuredVideoPolicy = false) {
     const sourceVideo = isSeedAudioVideoTranslation(model);
     return billingRuleOptions.map((option) => ({
         ...option,
-        disabled: option.value === "fal_actual_source_video" ? !sourceVideo : sourceVideo && Boolean(option.value),
+        disabled: option.value === "fal_actual_source_video" ? !sourceVideo : Boolean(option.value) && (sourceVideo || configuredVideoPolicy && option.value !== "fal_actual"),
     }));
 }
 
@@ -76,6 +76,10 @@ export function officialPriceRuleError(costs: AdminModelCost[], row: OfficialPri
     if (row.billingRule === "fal_actual_source_video") {
         if (isSeedAudioVideoTranslation(row.model) && (!rule || rule === row.billingRule) && row.billingMode === "fal_actual" && seconds && !row.resolution && row.inputImageUsd === undefined && row.inputTokenUsdPerMillion === undefined) return "";
         return "官方报价需要选择源视频时长模板并使用统一秒价，保留当前价格";
+    }
+    if (row.billingRule === "fal_actual") {
+        if ((!rule || rule === row.billingRule) && row.billingMode === "fal_actual" && seconds && row.resolution && row.inputImageUsd === undefined && row.inputTokenUsdPerMillion === undefined) return "";
+        return "此官方报价使用分档预扣和实际账单结算，请核对模型计费模板";
     }
     if (!rule) return "";
     const hasImageFee = (row.inputImageUsd ?? 0) > 0;

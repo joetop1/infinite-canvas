@@ -26,7 +26,8 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { readMediaMetadata } from "@/lib/media-metadata";
 import { isMiniMaxH3Config } from "@/lib/minimax-video";
-import { ARK_SEEDANCE_REFERENCE_LIMITS, boolConfig, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
+import { ARK_SEEDANCE_REFERENCE_LIMITS, boolConfig, configuredVideoReferenceLimits, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
+import { mediaContractReferenceError } from "@/lib/media-contract";
 import { omniReferenceLimits, selectVideoReferenceMode } from "@/lib/video-reference-mode";
 import { COGVIDEOX3_DURATIONS, isAgnesVideoV25Model, isCogVideoX3Model, isFalKlingV21MasterModel, modelKey, SEEDANCE_25_FLASH, normalizeCogVideoX3Duration, normalizeFalKlingV21Duration, supportsVideoAudioGeneration, supportsVideoFrameReferences, videoModelProfile } from "@/lib/video-model-capabilities";
 import { deleteStoredMedia, downloadRemoteMedia, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer } from "@/services/file-storage";
@@ -177,8 +178,9 @@ export default function VideoPage() {
     const videoTranslation = !videoConfig.videoWorkflowRef && isSeedAudioVideoTranslation(model, videoChannelProtocol(videoConfig, model));
     const gemini = videoConfig.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...videoConfig, model, videoModel: model }));
     const magi2 = !videoConfig.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(videoConfig, model) === "apimart";
-    const referenceLimits = videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
-        : !videoConfig.videoWorkflowRef && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
+    const configuredLimits = !videoConfig.videoWorkflowRef ? configuredVideoReferenceLimits(modelMetadataForConfig(videoConfig, model)?.generation_contract) : undefined;
+    const referenceLimits = configuredLimits ?? (videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
+        : !videoConfig.videoWorkflowRef && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS);
     const autodl = !videoConfig.videoWorkflowRef && isAutoDLConfig(videoConfig, model);
     const { data: autodlWorkflow, error: autodlError } = useAutoDLWorkflow(videoConfig, model);
     const autodlCapabilities = getAutoDLCapabilities(autodlWorkflow);
@@ -660,6 +662,11 @@ export default function VideoPage() {
             message.error(error instanceof Error ? error.message : "参考素材配置无效");
             return null;
         }
+        const metadata = modelMetadataForConfig(configValue, modelValue);
+        if (metadata?.generation_contract?.mediaLimits) {
+            const reason = mediaContractReferenceError(metadata, { references: referenceItems, videoReferences: videoReferenceItems, audioReferences: audioReferenceItems, firstFrame: firstFrameItem, lastFrame: lastFrameItem });
+            if (reason) { message.error(reason); return null; }
+        }
         const protocol = videoChannelProtocol(configValue, modelValue);
         const videoTranslation = isSeedAudioVideoTranslation(modelValue, protocol);
         const gemini = geminiVideoOperation(modelValue, protocol);
@@ -720,7 +727,7 @@ export default function VideoPage() {
             }
         }
         const magi2 = modelKey(modelValue) === "magi-2" && videoChannelProtocol(configValue, modelValue) === "apimart";
-        if (!gemini && !magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && !isAgnesVideoV25Model(modelValue)) {
+        if (!metadata?.generation_contract?.mediaLimits && !gemini && !magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && !isAgnesVideoV25Model(modelValue)) {
             const limits = channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "ark" && (modelKey(modelValue).includes("seedance-2-5") || modelKey(modelValue).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
             const videoReferenceError = seedanceVideoReferenceError(videoReferenceItems, limits);
             if (videoReferenceError) {
@@ -1681,7 +1688,8 @@ function WorkbenchPanel({
     const templateInputImageCount = pickerUsesFrames ? frameCount : Math.min(references.length, 10) + frameCount;
     const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
     const sourceDurationMs = videoReferences.length === 1 ? videoReferences[0].durationMs : undefined;
-    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined, inputImageCount: Number(pickerReferences.hasImageReferences), templateInputImageCount });
+    const videoPolicy = modelMetadataForConfig(config, model)?.generation_contract;
+    const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined, videoPolicy, inputVideoCount: pickerUsesFrames ? 0 : videoReferences.length, inputImageCount: Number(pickerReferences.hasImageReferences), templateInputImageCount });
     const billingRate = modelCreditRate(modelCosts, model, config.vquality);
     const actualBilling = billingRate?.billingMode === "fal_actual";
     const sourceBilling = billingRate?.billingRule === "fal_actual_source_video";
@@ -1695,8 +1703,9 @@ function WorkbenchPanel({
     ) : null;
     const referenceModeControl = omniLimits ? <div className="space-y-2"><div className="text-xs opacity-65">生成方式</div><div className="flex gap-2">{(["frames", "omni"] as const).map((mode) => <Button key={mode} type={referenceMode === mode ? "primary" : "default"} onClick={() => updateConfig("videoReferenceMode", mode)}>{mode === "omni" ? "全能参考" : "首尾帧"}</Button>)}</div><div className="text-xs opacity-65">{referenceMode === "omni" ? `最多 ${omniLimits.images} 张图片、${omniLimits.videos} 个视频、${omniLimits.audios} 个音频；首尾帧不参与生成。` : "指定首帧后生成；普通参考素材不参与生成。"}</div></div> : null;
     const magi2 = !config.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(config, model) === "apimart";
-    const referenceLimits = videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
-        || (channelProtocolForConfig({ ...config, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")))) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
+    const configuredLimits = !config.videoWorkflowRef ? configuredVideoReferenceLimits(videoPolicy) : undefined;
+    const referenceLimits = configuredLimits ?? (videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
+        || (channelProtocolForConfig({ ...config, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")))) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS);
     const autodl = !config.videoWorkflowRef && isAutoDLConfig(config, model);
     const { data: autodlWorkflow } = useAutoDLWorkflow(config, model);
     const cogVideoX3 = !config.videoWorkflowRef && isCogVideoX3Model(model);

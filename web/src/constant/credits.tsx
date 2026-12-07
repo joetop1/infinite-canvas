@@ -1,7 +1,7 @@
 import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 import { isNanoBanana21Edit } from "@/lib/image-model-capabilities";
 import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
-import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
+import { modelMetadataForConfig, type MediaContract } from "@/lib/openrouter-catalog";
 import { supportsVideoFrameReferences } from "@/lib/video-model-capabilities";
 import { omniReferenceLimits } from "@/lib/video-reference-mode";
 import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
@@ -71,6 +71,8 @@ type CreditEstimateOptions = {
     requestCount?: string | number;
     seconds?: string | number;
     sourceVideoSeconds?: number;
+    videoPolicy?: Pick<MediaContract, "autoOutputSeconds" | "videoInputMultiplier" | "mediaLimits">;
+    inputVideoCount?: number;
     inputImageCount?: number;
     templateInputImageCount?: number | (() => number);
 };
@@ -92,9 +94,16 @@ export function requestCreditCost(options: CreditEstimateOptions) {
             const count = Number.isFinite(quantity) ? Math.max(1, Math.min(15, quantity)) : 1;
             return round(rate.credits * count);
         }
-        const duration = rule === "fal_actual_source_video" ? Number(options.sourceVideoSeconds)
+        let duration = rule === "fal_actual_source_video" ? Number(options.sourceVideoSeconds)
             : rule === "fal_actual" && geminiVideoUsesSourceDuration(options.model) ? 15 : seconds;
+        const policy = rule === "fal_actual" && (options.videoPolicy?.mediaLimits || options.videoPolicy?.autoOutputSeconds) ? options.videoPolicy : undefined;
+        if (policy && (options.seconds === "auto" || seconds === -1)) duration = policy.autoOutputSeconds ?? NaN;
         if (!Number.isFinite(duration) || duration <= 0) return null;
+        if (policy && options.inputVideoCount) {
+            const limits = policy.mediaLimits?.videos;
+            if (!limits?.maxItems || !limits.totalSeconds || !limits.maxSeconds || options.inputVideoCount > limits.maxItems) return null;
+            duration = (duration + Math.min(limits.totalSeconds, options.inputVideoCount * limits.maxSeconds)) * (policy.videoInputMultiplier || 1);
+        }
         if (rule !== "per_second_plus_input_image") return round(rate.credits * duration);
         const images = typeof options.templateInputImageCount === "function" ? options.templateInputImageCount() : options.templateInputImageCount ?? options.inputImageCount ?? 0;
         return round(rate.credits * duration + (rate.inputImageCredits ?? 0) * images);

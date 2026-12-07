@@ -40,10 +40,11 @@ type falUnitPrice struct {
 	Currency   string   `json:"currency"`
 }
 type falPricePage struct {
-	Details  string
-	Endpoint string   `json:"endpoint"`
-	Unit     string   `json:"billing_unit"`
-	Price    *float64 `json:"price"`
+	Details       string
+	ScopedDetails bool
+	Endpoint      string   `json:"endpoint"`
+	Unit          string   `json:"billing_unit"`
+	Price         *float64 `json:"price"`
 }
 
 var priceModelObjectPattern = regexp.MustCompile(`\{\s*"id"\s*:`)
@@ -134,9 +135,13 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 
 // Reuse only the server-reviewed cache; pricing preview never fetches a schema.
 func officialPriceProposalForChannel(channel model.ModelChannel, name string, api falUnitPrice, page falPricePage) []OfficialPriceRow {
+	entry := cachedMediaContract(channel, name)
+	if policy, configured := channel.VideoPolicies[name]; configured {
+		return configuredVideoPriceProposal(channel, name, policy, entry, api, page)
+	}
 	capability, defaultResolution := channel.ModelCapabilities[name], ""
 	var resolutions []any
-	if entry := cachedMediaContract(channel, name); entry != nil && entry.Description.Status == "ready" {
+	if entry != nil && entry.Description.Status == "ready" {
 		contract := entry.Description
 		if contract.Capability == "image" || contract.Capability == "video" {
 			capability = contract.Capability
@@ -255,7 +260,8 @@ func parseFalPricePage(html []byte, name string) (falPricePage, error) {
 			scoped[item.Details] = true
 		}
 	}
-	if len(scoped) == 0 {
+	result.ScopedDetails = len(scoped) != 0
+	if !result.ScopedDetails {
 		scoped = fallback
 	}
 	if len(scoped) > 1 {

@@ -94,6 +94,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         : config.model;
     const sourceVideos = videoTranslation ? readVideoBillingInput("").referenceVideos : undefined;
     const sourceDurationMs = sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
+    const videoPolicy = mode === "video" ? modelMetadataForConfig(config, billingModel)?.generation_contract : undefined;
     const credits = requestCreditCost({
         channelMode: config.channelMode,
         modelCosts,
@@ -104,6 +105,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         requestCount: mode === "image" ? config.count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
         sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
+        videoPolicy,
+        inputVideoCount: videoPolicy?.mediaLimits?.videos ? readVideoBillingInput(prompt).referenceVideos.length : undefined,
         inputImageCount: Number(hasVideoImageReferences),
         templateInputImageCount: () => estimateCanvasVideoInputImages({ ...config, videoReferenceMode: node.metadata?.videoReferenceMode }, readVideoBillingInput(prompt)),
     });

@@ -67,6 +67,9 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, err
 	}
 	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
+	if err := validateVideoChannelPolicies(settings.Private.Channels); err != nil {
+		return model.Settings{}, err
+	}
 	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))
 	keepPrivateStorageSecrets(&settings, normalizeSettings(saved))
 	if err := prepareRechargeSetting(&settings, saved); err != nil {

@@ -50,6 +50,7 @@ type VideoGenerationInput struct {
 	Source, SourceID, ClientTaskID, Fingerprint                           string
 	Seconds, Size, RequestBody, BillingPath                               string
 	Credits                                                               float64
+	VerifyConfiguredMedia                                                 bool
 }
 
 func videoGenerationTaskID(userID, clientTaskID string) string {
@@ -141,7 +142,7 @@ func SubmitVideoGeneration(ctx context.Context, input VideoGenerationInput, subm
 	}
 	defer cleanup()
 	submissionTimeout := videoSubmissionTimeout
-	if GeminiFamilyContractMode(input.Model) != "" || IsSeedAudioVideoTranslation(input.Model) {
+	if GeminiFamilyContractMode(input.Model) != "" || IsSeedAudioVideoTranslation(input.Model) || input.VerifyConfiguredMedia {
 		submissionTimeout = maxVideoSubmissionTimeout
 	}
 	requestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), submissionTimeout)
