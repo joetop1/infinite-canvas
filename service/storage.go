@@ -513,6 +513,10 @@ func DownloadStorageObject(id string, rangeHeader string) (DownloadedStorageObje
 		return DownloadedStorageObject{}, err
 	}
 
+	return downloadStorageObject(object, rangeHeader)
+}
+
+func downloadStorageObject(object model.StorageObject, rangeHeader string) (DownloadedStorageObject, error) {
 	providers := []model.StorageProvider{}
 	if object.CreatedBy != "" && object.CreatedBy != "anonymous" {
 		if config, found, loadErr := repository.GetUserConfig(object.CreatedBy); loadErr == nil && found {

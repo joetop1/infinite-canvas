@@ -16,6 +16,13 @@ func New() *gin.Engine {
 	api.GET("/health", func(c *gin.Context) {
 		c.String(http.StatusOK, "ok")
 	})
+	api.GET("/internal/redline/assets", gin.WrapF(handler.RedlineAssets))
+	api.GET("/internal/redline/assets/:id", func(c *gin.Context) {
+		handler.RedlineAsset(c.Writer, c.Request, c.Param("id"))
+	})
+	api.GET("/internal/redline/assets/:id/content", func(c *gin.Context) {
+		handler.RedlineAssetContent(c.Writer, c.Request, c.Param("id"))
+	})
 	api.POST("/auth/register", gin.WrapF(handler.Register))
 	api.POST("/auth/login", gin.WrapF(handler.Login))
 	api.GET("/auth/linux-do/authorize", gin.WrapF(handler.LinuxDoAuthorize))
