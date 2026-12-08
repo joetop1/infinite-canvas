@@ -69,16 +69,18 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 		return nil, err
 	}
 	if !IsFalChannel(channel) {
-		return nil, fmt.Errorf("目前仅支持 Fal 官方价格同步")
+		return nil, safeMessageError{message: "目前仅支持 Fal 官方价格同步"}
 	}
 	if len(channel.Models) == 0 || len(channel.Models) > 10 {
-		return nil, fmt.Errorf("每次请选择 1 到 10 个模型")
+		return nil, safeMessageError{message: "每次请选择 1 到 10 个模型"}
 	}
 	names := uniqueSortedModels(channel.Models)
 	values := url.Values{"endpoint_id": names}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.fal.ai/v1/models/pricing?"+values.Encode(), nil)
+	priceCtx, cancelPrice := context.WithTimeout(ctx, 20*time.Second)
+	req, _ := http.NewRequestWithContext(priceCtx, http.MethodGet, "https://api.fal.ai/v1/models/pricing?"+values.Encode(), nil)
 	req.Header.Set("Authorization", FalAuthorizationHeader(channel.APIKey))
-	data, err := readOfficialPriceResponse(req, 1<<20)
+	data, err := readOfficialPriceResponse(req, 1<<20, true)
+	cancelPrice()
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +89,7 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 		HasMore bool           `json:"has_more"`
 	}
 	if json.Unmarshal(data, &payload) != nil || payload.HasMore {
-		return nil, fmt.Errorf("官方价格返回不完整，请缩小同步范围重试")
+		return nil, safeMessageError{message: "Fal 官方价格返回不完整，请缩小同步范围重试"}
 	}
 	prices := map[string]falUnitPrice{}
 	for _, price := range payload.Prices {
@@ -107,7 +109,7 @@ func AdminChannelPrices(ctx context.Context, index *int, channel model.ModelChan
 			callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			request, _ := http.NewRequestWithContext(callCtx, http.MethodGet, source, nil)
-			body, err := readOfficialPriceResponse(request, 4<<20)
+			body, err := readOfficialPriceResponse(request, 4<<20, false)
 			if err != nil {
 				rows[i] = manual
 				return
@@ -202,20 +204,64 @@ func officialPriceBillingAccess(rows []OfficialPriceRow, err error) []OfficialPr
 	return rows
 }
 
-func readOfficialPriceResponse(request *http.Request, limit int64) ([]byte, error) {
-	response, err := SafeProxyHTTPClient().Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("官方价格服务暂时无法连接")
+func readOfficialPriceResponse(request *http.Request, limit int64, retryRateLimit bool) ([]byte, error) {
+	backoff := [...]time.Duration{3 * time.Second, 8 * time.Second}
+	for attempt := 0; ; attempt++ {
+		response, err := SafeProxyHTTPClient().Do(request)
+		if err != nil {
+			return nil, safeMessageError{message: "Fal 官方价格服务暂时无法连接，请稍后重试"}
+		}
+		if response.StatusCode == http.StatusTooManyRequests {
+			_ = response.Body.Close()
+			if retryRateLimit && attempt < len(backoff) {
+				delay := falPriceRetryDelay(response.Header.Get("Retry-After"), time.Now(), backoff[attempt])
+				if waitForFalPriceRetry(request.Context(), delay) {
+					continue
+				}
+			}
+			return nil, safeMessageError{message: "Fal 官方价格查询限流（HTTP 429），请稍后重试"}
+		}
+		defer response.Body.Close()
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return nil, safeMessageError{message: fmt.Sprintf("Fal 官方价格服务返回 HTTP %d，请检查渠道密钥和权限", response.StatusCode)}
+		}
+		if response.StatusCode != http.StatusOK {
+			return nil, safeMessageError{message: fmt.Sprintf("Fal 官方价格服务返回 HTTP %d，请稍后重试", response.StatusCode)}
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+		if err != nil || int64(len(data)) > limit {
+			return nil, safeMessageError{message: "Fal 官方价格资料读取不完整或过大，请稍后重试"}
+		}
+		return data, nil
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("官方价格服务返回 HTTP %d，请检查渠道密钥或稍后重试", response.StatusCode)
+}
+
+func falPriceRetryDelay(value string, now time.Time, fallback time.Duration) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, fmt.Errorf("官方价格资料读取不完整或过大")
+	if value != "" && strings.Trim(value, "0123456789") == "" {
+		return time.Duration(math.MaxInt64)
 	}
-	return data, nil
+	if until, err := http.ParseTime(value); err == nil {
+		return max(0, until.Sub(now))
+	}
+	return fallback
+}
+
+func waitForFalPriceRetry(ctx context.Context, delay time.Duration) bool {
+	if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
+		return false
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
 }
 
 // Decode the site's serialized data as JSON; never execute page scripts.

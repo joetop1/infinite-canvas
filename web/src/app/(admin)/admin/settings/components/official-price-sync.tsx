@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { App, Button, Form, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, App, Button, Form, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import { RefreshCw } from "lucide-react";
 import { fetchChannelPrices, type AdminModelChannel, type AdminModelCost, type AdminSettings, type OfficialPriceRow } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
@@ -10,6 +10,7 @@ import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, current
 import { officialPriceRuleError } from "../pricing-rules";
 
 const billingUnits: Record<string, string> = { seconds: "秒", second: "秒", video_second: "秒", image: "张", images: "张", request: "次", requests: "次" };
+const priceBatchSize = 10;
 
 export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost[], multiplier: number) => void }) {
     const form = Form.useFormInstance<AdminSettings>();
@@ -27,10 +28,13 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
     const [selected, setSelected] = useState<string[]>([]);
     const [loading, setLoading] = useState(false);
     const [fetchedAt, setFetchedAt] = useState("");
+    const [failure, setFailure] = useState<{ pendingModels: string[]; reason: string }>();
     const choices = channels.flatMap((channel, index) => (channel.protocol === "fal" && channel.enabled !== false ? [{ label: channel.name || `Fal 渠道 ${index + 1}`, value: index }] : []));
     const channel = channelIndex === undefined ? undefined : channels[channelIndex];
     const modelOptions = [...new Set(channel?.models ?? [])].filter((name) => !allowedModels.length || allowedModels.includes(name));
     const validMultiplier = Number.isFinite(multiplier) && multiplier > 0 && multiplier <= 1000;
+    const failedBatch = failure?.pendingModels.slice(0, priceBatchSize) ?? [];
+    const unattemptedCount = (failure?.pendingModels.length ?? 0) - failedBatch.length;
     const previewRows = rows.map((row) => {
         const error = officialPriceRuleError(costs, row);
         return error ? { ...row, canApply: false, reason: error } : row;
@@ -40,26 +44,33 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
         setRows([]);
         setSelected([]);
         setFetchedAt("");
+        setFailure(undefined);
     };
     const load = async () => {
-        if (!token || !channel || channelIndex === undefined) return;
-        const models = modelScope.length ? modelOptions.filter((name) => modelScope.includes(name)) : modelOptions;
+        if (!token || !channel || channelIndex === undefined || loading) return;
+        const models = failure?.pendingModels ?? (modelScope.length ? modelOptions.filter((name) => modelScope.includes(name)) : modelOptions);
         if (!models.length) {
             message.info("当前渠道没有已公开的模型");
             return;
         }
         setLoading(true);
-        clearPreview();
-        const result: OfficialPriceRow[] = [];
+        if (!failure) clearPreview();
+        let start = 0;
         try {
-            for (let start = 0; start < models.length; start += 10) {
-                result.push(...(await fetchChannelPrices(token, { index: channelIndex, channel: { ...channel, models: models.slice(start, start + 10) } })));
+            for (; start < models.length; start += priceBatchSize) {
+                const batch = models.slice(start, start + priceBatchSize);
+                const result = await fetchChannelPrices(token, { index: channelIndex, channel: { ...channel, models: batch } });
+                setRows((current) => [...current, ...result]);
+                const applicable = result.filter((row) => row.canApply && !officialPriceRuleError(costs, row)).map(priceRowKey);
+                setSelected((current) => [...current, ...applicable]);
+                setFetchedAt(new Date().toLocaleString("zh-CN"));
             }
-            setRows(result);
-            setSelected(result.filter((row) => row.canApply && !officialPriceRuleError(costs, row)).map(priceRowKey));
-            setFetchedAt(new Date().toLocaleString("zh-CN"));
+            setFailure(undefined);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "同步官方价格失败");
+            setFailure({
+                pendingModels: models.slice(start),
+                reason: error instanceof Error ? error.message : "官方价格暂时无法读取，请稍后重试。",
+            });
         } finally {
             setLoading(false);
         }
@@ -150,9 +161,26 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                         <InputNumber aria-label="售价倍率" min={0.01} max={1000} precision={4} step={0.1} value={multiplier} status={validMultiplier ? undefined : "error"} onChange={(value) => setMultiplier(value ?? 0)} />
                     </label>
                     <Button loading={loading} onClick={() => void load()} disabled={channelIndex === undefined}>
-                        读取官方价格
+                        {failure ? "重试未读取模型" : "读取官方价格"}
                     </Button>
                 </Space>
+                {failure ? (
+                    <Alert
+                        className="mb-4"
+                        showIcon
+                        type={rows.length ? "warning" : "error"}
+                        title={rows.length ? "已保留成功读取的价格" : "官方价格暂时无法读取"}
+                        description={
+                            <>
+                                <p>{failure.reason}</p>
+                                <p className="mt-2">{failedBatch.length} 个模型读取失败{unattemptedCount > 0 ? `，另有 ${unattemptedCount} 个模型等待首次读取` : ""}。</p>
+                                <ul className="max-h-36 list-disc overflow-y-auto break-all pl-5">
+                                    {failedBatch.map((name) => <li key={name}>{name}</li>)}
+                                </ul>
+                            </>
+                        }
+                    />
+                ) : null}
                 <Table<OfficialPriceRow>
                     rowKey={priceRowKey}
                     dataSource={previewRows}

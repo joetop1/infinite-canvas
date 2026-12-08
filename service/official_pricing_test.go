@@ -1,12 +1,96 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestFalPriceRetryDelay(t *testing.T) {
+	now := time.Date(2026, time.December, 8, 4, 0, 0, 0, time.UTC)
+	fallback := 3 * time.Second
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", fallback},
+		{"invalid", fallback},
+		{" 5 ", 5 * time.Second},
+		{"9999999999999999999999", time.Duration(math.MaxInt64)},
+		{now.Add(7 * time.Second).Format(http.TimeFormat), 7 * time.Second},
+		{now.Add(-time.Second).Format(http.TimeFormat), 0},
+	} {
+		if got := falPriceRetryDelay(test.value, now, fallback); got != test.want {
+			t.Errorf("Retry-After %q: got %s, want %s", test.value, got, test.want)
+		}
+	}
+}
+
+func TestOfficialPriceResponseRetriesOnlyRateLimitedPricingAPI(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		status      int
+		retry       bool
+		retryAfter  string
+		succeed     bool
+		cancel      bool
+		wantCalls   int
+		wantMessage string
+	}{
+		{name: "recovers", status: 429, retry: true, retryAfter: "0", succeed: true, wantCalls: 2},
+		{name: "exhausted", status: 429, retry: true, retryAfter: "0", wantCalls: 3, wantMessage: "HTTP 429"},
+		{name: "outside budget", status: 429, retry: true, retryAfter: "3600", wantCalls: 1, wantMessage: "HTTP 429"},
+		{name: "cancelled", status: 429, retry: true, cancel: true, wantCalls: 1, wantMessage: "HTTP 429"},
+		{name: "price page", status: 429, retryAfter: "0", wantCalls: 1, wantMessage: "HTTP 429"},
+		{name: "forbidden", status: 403, retry: true, wantCalls: 1, wantMessage: "渠道密钥和权限"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			calls := 0
+			previous := safeProxyHTTPClient
+			t.Cleanup(func() { safeProxyHTTPClient = previous })
+			safeProxyHTTPClient = &http.Client{Transport: geminiContractFixtureTransport(func(request *http.Request) (*http.Response, error) {
+				calls++
+				status := test.status
+				body := "untrusted upstream details"
+				if test.succeed && calls > 1 {
+					status, body = http.StatusOK, "prices"
+				}
+				if test.cancel {
+					cancel()
+				}
+				return &http.Response{
+					StatusCode: status,
+					Header:     http.Header{"Retry-After": []string{test.retryAfter}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})}
+			request, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.fal.ai/v1/models/pricing", nil)
+			data, err := readOfficialPriceResponse(request, 128, test.retry)
+			if calls != test.wantCalls {
+				t.Fatalf("got %d attempts, want %d", calls, test.wantCalls)
+			}
+			if test.succeed {
+				if err != nil || string(data) != "prices" {
+					t.Fatalf("retry did not recover: %q, %v", data, err)
+				}
+				return
+			}
+			var failure safeMessageError
+			if !errors.As(err, &failure) || !strings.Contains(failure.SafeMessage(), test.wantMessage) ||
+				strings.Contains(failure.SafeMessage(), "untrusted upstream details") {
+				t.Fatalf("unexpected safe message: %v", err)
+			}
+		})
+	}
+}
 
 func pricePointer(value float64) *float64 { return &value }
 func TestOfficialPriceWanTiersIgnoreFiveSecondExample(t *testing.T) {
