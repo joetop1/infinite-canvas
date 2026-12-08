@@ -31,6 +31,14 @@ func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, n
 		input, _ = input["input"].(map[string]any)
 	}
 	if policy, ok := configuredVideoPolicy(channel, name); ok {
+		if policy.Mode == model.VideoPolicyModeMotionTransfer {
+			source, err := PrepareMotionVideoSource(ctx, channel, name, body)
+			if err != nil {
+				return err
+			}
+			source.Close()
+			return nil
+		}
 		return checkVideoPolicyMedia(ctx, entry, policy, input)
 	}
 	timeout := 30 * time.Second

@@ -55,3 +55,15 @@ func TestModelDisplayChineseDescriptionsFollowReviewedSource(t *testing.T) {
 		t.Fatal("unreviewed copy must retain its original")
 	}
 }
+
+func TestModelDisplayPublishesTranslationWithoutOriginalDraft(t *testing.T) {
+	raw := json.RawMessage(`{"description":"已审核的中文简介","description_original":"original draft","generation_contract":{"status":"ready"}}`)
+	published := publicModelDisplayMetadata(raw)
+	var metadata map[string]json.RawMessage
+	if err := json.Unmarshal(published, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if string(metadata["description"]) != `"已审核的中文简介"` || metadata["description_original"] != nil || metadata["generation_contract"] == nil {
+		t.Fatalf("unexpected published metadata: %s", published)
+	}
+}

@@ -174,7 +174,7 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                                 </a>
                             ),
                         },
-                        { title: "分辨率", dataIndex: "resolution", width: 100, render: (value, row) => row.billingRule === "fal_actual_source_video" ? "源视频统一秒价" : value ? priceResolutionLabel(value) : "默认价" },
+                        { title: "价格档位", dataIndex: "resolution", width: 100, render: (value, row) => row.billingRule === "fal_actual_source_video" ? "源视频统一秒价" : row.prechargeBasis ? "统一秒价" : value ? priceResolutionLabel(value) : "默认价" },
                         {
                             title: "官方成本",
                             width: 160,

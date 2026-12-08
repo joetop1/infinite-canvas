@@ -26,6 +26,7 @@ type OfficialPriceRow struct {
 	InputImageUSD           *float64 `json:"inputImageUsd,omitempty"`
 	BillingRule             string   `json:"billingRule,omitempty"`
 	BillingMode             string   `json:"billingMode,omitempty"`
+	PrechargeBasis          string   `json:"prechargeBasis,omitempty"`
 	InputTokenUSDPerMillion *float64 `json:"inputTokenUsdPerMillion,omitempty"`
 	Unit                    string   `json:"unit"`
 	CanApply                bool     `json:"canApply"`

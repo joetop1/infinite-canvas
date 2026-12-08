@@ -46,6 +46,10 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		}
 	}
 	bindings := entry.Description.Bindings
+	motion := entry.Description.Mode == model.VideoPolicyModeMotionTransfer
+	if motion && (endpoint != "/videos" || len(options) != 0) {
+		return nil, fmt.Errorf("请使用视频端点并移除模型名中的参数覆写")
+	}
 	if IsFalChannel(channel) {
 		if err := ValidateGeminiFamilyCanonicalInput(name, body); err != nil {
 			return nil, err
@@ -67,7 +71,7 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		if err := assign("prompt", contractText(body["prompt"])); err != nil {
 			return nil, err
 		}
-	} else if GeminiFamilyContractMode(name) != "upscale" {
+	} else if GeminiFamilyContractMode(name) != "upscale" && !motion {
 		return nil, fmt.Errorf("此模型没有适配提示词参数")
 	}
 	images := contractReferences(body["input_reference[]"])
@@ -75,6 +79,10 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		images = contractReferences(body["image"])
 	}
 	videos, audios := contractReferences(body["video_reference[]"]), contractReferences(body["audio_reference[]"])
+	if motion && (len(images) != 1 || len(videos) != 1 || len(audios) != 0 ||
+		contractText(body["first_frame_url"]) != "" || contractText(body["last_frame_url"]) != "") {
+		return nil, fmt.Errorf("请添加一张角色图和一段驱动视频，并移除其他素材")
+	}
 	count := len(images) + len(videos) + len(audios)
 	if entry.Description.RequiresReference && count == 0 && (strings.Contains(name, "reference-to-video") || contractText(body["first_frame_url"]) == "") || endpoint == "/images/edits" && len(images) == 0 {
 		return nil, fmt.Errorf("此模型需要参考素材，请添加已支持的图片、视频或音频")

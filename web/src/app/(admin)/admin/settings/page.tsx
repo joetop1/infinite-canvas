@@ -1,7 +1,7 @@
 "use client";
 
 import type { ModelMetadata } from "@/lib/openrouter-catalog";
-import { syncChannelContracts } from "@/services/api/admin";
+import { syncChannelContracts, translateAdminModelDescription } from "@/services/api/admin";
 
 import { CheckCircleOutlined, DeleteOutlined, FormatPainterOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from "@ant-design/icons";
 import { json } from "@codemirror/lang-json";
@@ -116,9 +116,11 @@ export default function AdminSettingsPage() {
         return reviewed?.length ? reviewed : modelBillingRule(modelCosts, model) === "per_image" ? ["1k", "2k", "4k"].map((value) => ({ value, label: value.toUpperCase() })) : fallbackPriceResolutionOptions(model);
     };
     const hasVideoPolicy = (model: string) => channels.some((channel) => channel.enabled && channel.videoPolicies?.[model]);
-    const tiersForModel = (model: string) => usesPriceTiers(modelBillingRule(modelCosts, model), publicVideoModels.has(model));
+    const motionTransferPolicy = (model: string) => channels.find((channel) => channel.enabled && channel.videoPolicies?.[model]?.mode === "motion_transfer")?.videoPolicies?.[model];
+    const isActivePriceRow = (model: string, resolution?: string) => activePriceRow(modelCosts, model, resolution, Boolean(motionTransferPolicy(model)));
+    const tiersForModel = (model: string) => !motionTransferPolicy(model) && usesPriceTiers(modelBillingRule(modelCosts, model), publicVideoModels.has(model));
     const updateBillingRule = (model: string, rule: AdminBillingRule | "") => {
-        const next = changeModelBillingRule(form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [], model, rule);
+        const next = changeModelBillingRule(form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [], model, rule, Boolean(motionTransferPolicy(model)));
         form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
         setModelCosts(next);
     };
@@ -620,11 +622,11 @@ export default function AdminSettingsPage() {
                                                             render: (_, item) => (
                                                                 item.kind === "add" ? null : (
                                                                     <div><Space.Compact className="!w-full">
-                                                                        <InputNumber disabled={!activePriceRow(modelCosts, item.model, item.resolution)} min={0} step={0.01} precision={2} className="!w-full" value={item.credits} onChange={(value) => setModelCost(form, setModelCosts, item.model, Number(value) || 0, item.resolution || "", item.resolution || "")} />
+                                                                        <InputNumber disabled={!isActivePriceRow(item.model, item.resolution)} min={0} step={0.01} precision={2} className="!w-full" value={item.credits} onChange={(value) => setModelCost(form, setModelCosts, item.model, Number(value) || 0, item.resolution || "", item.resolution || "")} />
                                                                         <span className="flex h-8 items-center rounded-r-md border border-l-0 border-stone-200 bg-stone-50 px-3 text-sm text-stone-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300">
                                                                             {priceUnit(item.billingRule, publicVideoModels.has(item.model), item.billingMode === "fal_actual")}
                                                                         </span>
-                                                                    </Space.Compact>{!activePriceRow(modelCosts, item.model, item.resolution) ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.kind === "model" ? "此模板按分辨率计费，默认价不参与计费，原值保留。" : "此模板不使用该价格行，原值保留。"}</div> : null}{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "按核验后的源视频时长预扣" : hasVideoPolicy(item.model) ? "官方估算秒价，按视频规则计算预扣" : "预扣估算，可调整；不含精确输入 Token 用量"}</div> : null}</div>
+                                                                    </Space.Compact>{!isActivePriceRow(item.model, item.resolution) ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.kind === "model" ? "此模板按分辨率计费，默认价不参与计费，原值保留。" : "此模板不使用该价格行，原值保留。"}</div> : null}{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "按核验后的源视频时长预扣" : motionTransferPolicy(item.model) ? motionTransferPolicy(item.model)?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按核验后的驱动视频时长预扣" : hasVideoPolicy(item.model) ? "官方估算秒价，按视频规则计算预扣" : "预扣估算，可调整；不含精确输入 Token 用量"}</div> : null}</div>
                                                                 )
                                                             ),
                                                         },
@@ -640,7 +642,7 @@ export default function AdminSettingsPage() {
                                                             title: "输入图片附加费（点 / 张）",
                                                             width: 200,
                                                             render: (_, item) => item.kind === "add" || !(item.billingRule === "per_second_plus_input_image" || (!item.billingRule && item.model === "xai/grok-imagine-video/v1.5/lite/image-to-video")) ? null : (
-                                                                <InputNumber aria-label={`${item.model} ${item.resolution || "默认"} 输入图片单价`} min={0} step={0.01} precision={2} disabled={!activePriceRow(modelCosts, item.model, item.resolution)} placeholder={item.billingRule ? "必填，须大于0" : undefined} value={item.inputImageCredits} onChange={(value) => setModelCost(form, setModelCosts, item.model, item.credits, item.resolution || "", item.resolution || "", Number(value) || 0)} />
+                                                                <InputNumber aria-label={`${item.model} ${item.resolution || "默认"} 输入图片单价`} min={0} step={0.01} precision={2} disabled={!isActivePriceRow(item.model, item.resolution)} placeholder={item.billingRule ? "必填，须大于0" : undefined} value={item.inputImageCredits} onChange={(value) => setModelCost(form, setModelCosts, item.model, item.credits, item.resolution || "", item.resolution || "", Number(value) || 0)} />
                                                             ),
                                                         },
                                                     ]}
@@ -1232,6 +1234,7 @@ export default function AdminSettingsPage() {
                         onCancel={closeChannelModelSelector}
                         onConfirm={confirmChannelModelSelector}
                         onFetchModels={fetchChannelModelList}
+                        onTranslateDescription={token ? (model, original) => translateAdminModelDescription(token, { protocol: channelProtocol, model, original }) : undefined}
                         onSyncContracts={["fal", "replicate", "ark", "openai"].includes(channelProtocol) ? async (models) => {
                             if (!token) return;
                             return syncChannelContracts(token, { index: editingChannelIndex ?? undefined, channel: normalizeChannel({ ...channelForm.getFieldsValue(true), models }) });
@@ -1568,9 +1571,10 @@ async function collectSettings(form: any, editorMode: Record<AdminSettingsScope,
         }
         values.private = privateSetting;
     }
-    const pricingError = modelPricingError(values.public.modelChannel.modelCosts);
+    const motionTransfer = (model: string) => values.private.channels.some((channel) => channel.enabled && channel.videoPolicies?.[model]?.mode === "motion_transfer");
+    const pricingError = modelPricingError(values.public.modelChannel.modelCosts, motionTransfer);
     if (pricingError) { message.error(pricingError); return null; }
-    const invalidReserve = values.public.modelChannel.modelCosts.find((rate) => rate.billingMode === "fal_actual" && activePriceRow(values.public.modelChannel.modelCosts, rate.model, rate.resolution) && (!Number.isFinite(rate.credits) || Math.round(rate.credits * 100) <= 0));
+    const invalidReserve = values.public.modelChannel.modelCosts.find((rate) => rate.billingMode === "fal_actual" && activePriceRow(values.public.modelChannel.modelCosts, rate.model, rate.resolution, motionTransfer(rate.model)) && (!Number.isFinite(rate.credits) || Math.round(rate.credits * 100) <= 0));
     if (invalidReserve) {
         message.error(`模型 ${invalidReserve.model}（${invalidReserve.resolution || "默认分辨率"}）的预扣秒价必须大于 0，请填写有效单价或删除此占位档`);
         return null;

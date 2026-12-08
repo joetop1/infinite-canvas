@@ -36,11 +36,12 @@ func localizedModelDescription(source string) string {
 
 // Only presentation fields from the public catalog reach public settings.
 type modelDisplay struct {
-	Name         string   `json:"name,omitempty"`
-	Description  string   `json:"description,omitempty"`
-	ThumbnailURL string   `json:"thumbnail_url,omitempty"`
-	Tags         []string `json:"tags,omitempty"`
-	Category     string   `json:"category,omitempty"`
+	Name                string   `json:"name,omitempty"`
+	Description         string   `json:"description,omitempty"`
+	ThumbnailURL        string   `json:"thumbnail_url,omitempty"`
+	Tags                []string `json:"tags,omitempty"`
+	Category            string   `json:"category,omitempty"`
+	originalDescription string
 }
 type modelDisplayEntry struct {
 	models  map[string]modelDisplay
@@ -151,7 +152,10 @@ func decodeFalModelDisplays(data []byte, names []string) (map[string]modelDispla
 		if u, err := url.Parse(m.ThumbnailURL); err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil {
 			thumbnail = u.String()
 		}
-		result[row.EndpointID] = modelDisplay{m.DisplayName, localizedModelDescription(m.Description), thumbnail, m.Tags, m.Category}
+		result[row.EndpointID] = modelDisplay{
+			Name: m.DisplayName, Description: localizedModelDescription(m.Description), ThumbnailURL: thumbnail,
+			Tags: m.Tags, Category: m.Category, originalDescription: m.Description,
+		}
 	}
 	return result, nil
 }
@@ -170,6 +174,16 @@ func mergeModelDisplay(raw json.RawMessage, display modelDisplay) json.RawMessag
 			fields[key] = value
 		}
 	}
+	result, _ := json.Marshal(fields)
+	return result
+}
+
+func publicModelDisplayMetadata(raw json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields["description_original"] == nil {
+		return raw
+	}
+	delete(fields, "description_original")
 	result, _ := json.Marshal(fields)
 	return result
 }

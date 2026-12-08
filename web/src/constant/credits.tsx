@@ -37,10 +37,11 @@ function configuredBillingRule(items: ModelCreditCost[]) {
     return items.find((item) => item.billingRule)?.billingRule;
 }
 
-export function modelCreditRate(modelCosts: ModelCreditCost[] | undefined, model: string, resolution = "") {
+export function modelCreditRate(modelCosts: ModelCreditCost[] | undefined, model: string, resolution = "", motionTransfer = false) {
     const items = modelCosts?.filter((item) => item.model === model) || [];
     const rule = configuredBillingRule(items);
     const fallback = items.filter((item) => !item.resolution).at(-1);
+    if (motionTransfer) return fallback?.billingMode === "fal_actual" && fallback.billingRule === "fal_actual" ? fallback : undefined;
     if (rule) {
         if (!billingRuleUsesResolution(rule)) return fallback;
         const normalize = (value: string) => value.trim().toLowerCase().replace(/p$/, "");
@@ -71,7 +72,7 @@ type CreditEstimateOptions = {
     requestCount?: string | number;
     seconds?: string | number;
     sourceVideoSeconds?: number;
-    videoPolicy?: Pick<MediaContract, "autoOutputSeconds" | "videoInputMultiplier" | "mediaLimits">;
+    videoPolicy?: Pick<MediaContract, "autoOutputSeconds" | "videoInputMultiplier" | "mediaLimits" | "mode" | "prechargeBasis" | "outputDurationOffsetSeconds">;
     inputVideoCount?: number;
     inputImageCount?: number;
     templateInputImageCount?: number | (() => number);
@@ -81,7 +82,15 @@ export function requestCreditCost(options: CreditEstimateOptions) {
     if (options.channelMode !== "remote") return 0;
     const rule = configuredBillingRule(options.modelCosts?.filter((item) => item.model === options.model) || []);
     if (isSeedAudioVideoTranslation(options.model) && rule !== "fal_actual_source_video") return null;
-    const rate = modelCreditRate(options.modelCosts, options.model, rule === "per_image" ? options.imageResolution ?? options.resolution : options.resolution);
+    const motionTransfer = options.videoPolicy?.mode === "motion_transfer";
+    const rate = modelCreditRate(options.modelCosts, options.model, rule === "per_image" ? options.imageResolution ?? options.resolution : options.resolution, motionTransfer);
+    if (motionTransfer) {
+        if (!rate || !options.sourceVideoSeconds || !Number.isFinite(options.sourceVideoSeconds) || options.sourceVideoSeconds <= 0) return null;
+        const offset = options.videoPolicy?.prechargeBasis === "estimated_output_duration" ? options.videoPolicy.outputDurationOffsetSeconds ?? 0 : 0;
+        const seconds = Math.max(Math.min(1, options.sourceVideoSeconds), options.sourceVideoSeconds + offset);
+        const estimate = Math.round(rate.credits * seconds * 100) / 100;
+        return estimate > 0 && Number.isFinite(estimate) ? estimate : null;
+    }
     const seconds = Number(options.seconds);
     if (rule) {
         if (!rate) return null;

@@ -23,6 +23,32 @@ func validateVideoPolicy(channel model.ModelChannel, name string, policy model.V
 	if !videoPolicyEndpoint.MatchString(name) || IsSeedAudioVideoTranslation(name) || supportsActualVideoBilling(name) {
 		return fail("请选择使用通用视频规范的完整模型端点")
 	}
+	motion := policy.Mode == model.VideoPolicyModeMotionTransfer
+	if policy.Mode != "" && !motion {
+		return fail("不支持此视频规则模板")
+	}
+	if motion {
+		if policy.Images == nil || policy.Images.MaxItems != 1 || policy.Videos == nil || policy.Videos.MaxItems != 1 || policy.Audios != nil {
+			return fail("动作迁移需要一张角色图和一段驱动视频")
+		}
+		if policy.AutoOutputSeconds != 0 || policy.VideoInputMultiplier != 0 {
+			return fail("动作迁移使用驱动视频的核验时长预扣")
+		}
+		switch policy.PrechargeBasis {
+		case model.VideoPolicyPrechargeDriverDuration:
+			if policy.OutputDurationOffsetSeconds != 0 {
+				return fail("驱动视频时长预扣无需成片时长修正")
+			}
+		case model.VideoPolicyPrechargeEstimatedOutput:
+			if !finitePolicyNumber(math.Abs(policy.OutputDurationOffsetSeconds), 300) || policy.Videos.MaxSeconds+policy.OutputDurationOffsetSeconds <= 0 {
+				return fail("成片时长修正无效")
+			}
+		default:
+			return fail("请选择动作迁移的预扣依据")
+		}
+	} else if policy.PrechargeBasis != "" || policy.OutputDurationOffsetSeconds != 0 {
+		return fail("当前模板不支持动作迁移预扣设置")
+	}
 	if !finitePolicyNumber(policy.AutoOutputSeconds, 300) || policy.AutoOutputSeconds > 0 && policy.AutoOutputSeconds < 1 {
 		return fail("自动时长预扣需为 1 到 300 秒")
 	}
@@ -47,8 +73,36 @@ func validateVideoPolicy(channel model.ModelChannel, name string, policy model.V
 		if !config.timed && (limit.MinSeconds != 0 || limit.MaxSeconds != 0 || limit.TotalSeconds != 0) {
 			return fail(config.label + "无需时长限制")
 		}
+		hasFormatOrDimensions := len(limit.Formats) > 0 || limit.MinSide != 0 || limit.MaxShortSide != 0 || limit.MaxLongSide != 0
+		if !hasFormatOrDimensions {
+			continue
+		}
+		if !motion {
+			return fail("当前模板不支持动作迁移素材格式和尺寸设置")
+		}
+		formats := motionImageFormats
+		if config.timed {
+			formats = motionVideoFormats
+		}
+		if len(limit.Formats) > len(formats) || slices.ContainsFunc(limit.Formats, func(format string) bool {
+			return !slices.Contains(formats, format)
+		}) {
+			return fail(config.label + "的素材格式不受支持")
+		}
+		if limit.MinSide < 0 || limit.MinSide > 16384 || limit.MaxShortSide < 0 || limit.MaxShortSide > 16384 ||
+			limit.MaxLongSide < 0 || limit.MaxLongSide > 16384 ||
+			limit.MaxShortSide != 0 && limit.MaxShortSide < limit.MinSide ||
+			limit.MaxLongSide != 0 && limit.MaxLongSide < max(limit.MinSide, limit.MaxShortSide) {
+			return fail(config.label + "的素材尺寸范围无效")
+		}
 	}
 	pricing := policy.OfficialPricing
+	if motion {
+		if pricing.Kind != model.VideoPriceMappingFalFlatSeconds || len(pricing.Resolutions) != 0 {
+			return fail("请选择 Fal 固定秒价映射，无需分辨率档位")
+		}
+		return nil
+	}
 	if pricing.Kind != model.VideoPriceMappingFalToken || len(pricing.Resolutions) == 0 || len(pricing.Resolutions) > 10 {
 		return fail("请选择官方价格映射并填写 1 到 10 个分辨率档位")
 	}

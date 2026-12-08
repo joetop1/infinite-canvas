@@ -35,7 +35,8 @@ export function usesPriceTiers(rule?: AdminBillingRule, legacyVideo = false) {
     return rule ? !["per_request", "per_second", "fal_actual_source_video"].includes(rule) : legacyVideo;
 }
 
-export function activePriceRow(costs: AdminModelCost[], model: string, resolution = "") {
+export function activePriceRow(costs: AdminModelCost[], model: string, resolution = "", motionTransfer = false) {
+    if (motionTransfer) return !priceResolutionKey(resolution);
     const rule = modelBillingRule(costs, model);
     if (priceResolutionKey(resolution)) return usesPriceTiers(rule, true);
     const reviewedGemini = Boolean(geminiVideoOperation(model)) || model === "google/gemini-omni-flash/v1.2/image-to-video";
@@ -50,9 +51,9 @@ export function priceUnit(rule?: AdminBillingRule, legacyVideo = false, actual =
     return rule || legacyVideo || actual ? "点 / 秒" : "点（原规则）";
 }
 
-export function changeModelBillingRule(costs: AdminModelCost[], model: string, rule: AdminBillingRule | "") {
+export function changeModelBillingRule(costs: AdminModelCost[], model: string, rule: AdminBillingRule | "", motionTransfer = false) {
     const rates = costs.filter((rate) => rate.model === model);
-    const needsDefault = !rates.length || rule === "per_request" || rule === "per_second" || rule === "fal_actual_source_video";
+    const needsDefault = motionTransfer || !rates.length || rule === "per_request" || rule === "per_second" || rule === "fal_actual_source_video";
     const current = needsDefault && !rates.some((rate) => !priceResolutionKey(rate.resolution)) ? [...costs, { model, credits: 0 }] : costs;
     return current.map((rate) => {
         if (rate.model !== model) return rate;
@@ -64,7 +65,7 @@ export function changeModelBillingRule(costs: AdminModelCost[], model: string, r
             delete next.inputTokenCreditsPerMillion;
         }
         if (rule && rule !== "per_second_plus_input_image") delete next.inputImageCredits;
-        if (rule === "fal_actual_source_video") delete next.inputTokenCreditsPerMillion;
+        if (motionTransfer || rule === "fal_actual_source_video") delete next.inputTokenCreditsPerMillion;
         return next;
     });
 }
@@ -78,6 +79,10 @@ export function officialPriceRuleError(costs: AdminModelCost[], row: OfficialPri
         return "官方报价需要选择源视频时长模板并使用统一秒价，保留当前价格";
     }
     if (row.billingRule === "fal_actual") {
+        if (row.prechargeBasis) {
+            if ((!rule || rule === row.billingRule) && row.billingMode === "fal_actual" && seconds && !row.resolution && row.inputImageUsd === undefined && row.inputTokenUsdPerMillion === undefined) return "";
+            return "动作迁移官方报价需要使用统一秒价和实际账单模板";
+        }
         if ((!rule || rule === row.billingRule) && row.billingMode === "fal_actual" && seconds && row.resolution && row.inputImageUsd === undefined && row.inputTokenUsdPerMillion === undefined) return "";
         return "此官方报价使用分档预扣和实际账单结算，请核对模型计费模板";
     }
@@ -93,7 +98,7 @@ export function officialPriceRuleError(costs: AdminModelCost[], row: OfficialPri
     return compatible ? "" : `官方价格单位与“${billingRuleOptions.find((option) => option.value === rule)?.label || rule}”模板不匹配，保留当前价格`;
 }
 
-export function modelPricingError(costs: AdminModelCost[]) {
+export function modelPricingError(costs: AdminModelCost[], motionTransfer = (_model: string) => false) {
     for (const model of new Set(costs.map((rate) => rate.model))) {
         const rates = costs.filter((rate) => rate.model === model);
         const rules = new Set(rates.map((rate) => rate.billingRule || ""));
@@ -111,7 +116,7 @@ export function modelPricingError(costs: AdminModelCost[]) {
         }
         if (rule === "per_second_by_resolution" && !rates.some((rate) => priceResolutionKey(rate.resolution))) return `模型 ${model} 的分辨率秒价模板需要至少一个分辨率价格档`;
         if (rule) {
-            const active = rates.filter((rate) => activePriceRow(rates, model, rate.resolution));
+            const active = rates.filter((rate) => activePriceRow(rates, model, rate.resolution, motionTransfer(model)));
             const seen = new Set<string>();
             for (const rate of active) {
                 const resolution = priceResolutionKey(rate.resolution);

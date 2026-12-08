@@ -88,6 +88,15 @@ test("an explicit official-bill rule previews the video reserve only", () => {
     assert.equal(requestCreditCost({ ...options, model, modelCosts, resolution: "4K", seconds: 6 }), 300);
 });
 
+test("motion transfer uses its uniform price and the selected source-based estimate", () => {
+    const model = "fal-ai/bytedance/dreamactor/v2";
+    const rate = { model, billingMode: "fal_actual" as const, billingRule: "fal_actual" as const, credits: 7.5 };
+    const estimate = { channelMode: "remote", model, modelCosts: [{ ...rate, credits: 20, resolution: "720" }, rate], resolution: "720", seconds: 3, inputVideoCount: 1, videoPolicy: { mode: "motion_transfer" as const } };
+    assert.equal(requestCreditCost(estimate), null);
+    assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: 6 }), 45);
+    assert.equal(requestCreditCost({ ...estimate, sourceVideoSeconds: 6, videoPolicy: { ...estimate.videoPolicy, prechargeBasis: "estimated_output_duration", outputDurationOffsetSeconds: -1 } }), 37.5);
+});
+
 test("new official-bill endpoints use exact saved tiers once configured", () => {
     const model = "new-provider/video";
     const defaultRate = { model, credits: 12, billingRule: "fal_actual" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5 };

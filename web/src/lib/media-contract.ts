@@ -1,5 +1,18 @@
 import type { MediaContract, ProviderModelMetadata } from "@/lib/openrouter-catalog";
 
+export function motionTransferInputError(input: { references: unknown[]; videoReferences: unknown[]; audioReferences: unknown[]; firstFrame?: unknown; lastFrame?: unknown }) {
+    if (input.firstFrame || input.lastFrame) return "请移除首尾帧，将角色图添加到参考素材";
+    if (input.audioReferences.length) return "动作迁移无需参考音频，请移除音频";
+    if (input.references.length !== 1 || input.videoReferences.length !== 1) return "请添加一张角色图和一段驱动视频";
+    return "";
+}
+
+export function motionTransferUploadTypes(contract: MediaContract) {
+    const images = contract.mediaLimits?.images?.formats?.map((format) => `image/${format}`).join(",") || "image/*";
+    const videos = contract.mediaLimits?.videos?.formats?.map((format) => format === "mov" ? "video/quicktime" : `video/${format}`).join(",") || "video/*";
+    return `${images},${videos}`;
+}
+
 export function mediaContractError(metadata?: ProviderModelMetadata) {
     const contract = metadata?.generation_contract;
     if (!contract || contract.status === "ready") return "";
@@ -17,6 +30,10 @@ export function mediaContractReferences(contract: MediaContract, references: { h
 export function mediaContractReferenceError(metadata: ProviderModelMetadata | undefined, input: { references: unknown[]; videoReferences: Array<{ durationMs?: number }>; audioReferences: Array<{ durationMs?: number }>; firstFrame?: unknown; lastFrame?: unknown }) {
     const contract = metadata?.generation_contract;
     if (!contract) return "";
+    if (contract.mode === "motion_transfer") {
+        const error = motionTransferInputError(input);
+        if (error) return error;
+    }
     const error = mediaContractError(metadata) || mediaContractReferences(contract, { hasImageReferences: input.references.length > 0, hasVideoReferences: input.videoReferences.length > 0, hasAudioReferences: input.audioReferences.length > 0 });
     if (error) return error;
     const fields = contract.bindings || {};
@@ -34,7 +51,7 @@ export function mediaContractReferenceError(metadata: ProviderModelMetadata | un
         const min = limits?.minSeconds ?? contract.referenceMinSeconds ?? 0;
         const max = limits?.maxSeconds ?? contract.referenceMaxSeconds;
         const total = limits?.totalSeconds ?? contract.referenceTotalSeconds;
-        if (max && items.some((item) => !item.durationMs || item.durationMs < min * 1000 || item.durationMs > max * 1000)) return `${label}每段需要在 ${min}–${max} 秒之间`;
+        if (max && items.some((item) => !item.durationMs ? contract.mode !== "motion_transfer" : item.durationMs < min * 1000 || item.durationMs > max * 1000)) return `${label}每段需要在 ${min}–${max} 秒之间`;
         if (total && items.reduce((sum, item) => sum + (item.durationMs || 0), 0) > total * 1000) return `${label}总时长不能超过 ${total} 秒`;
     }
     if (input.lastFrame && !fields.last_frame) return "此模型没有已适配的尾帧参数";

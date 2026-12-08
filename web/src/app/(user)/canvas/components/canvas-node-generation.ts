@@ -34,18 +34,18 @@ export type NodeGenerationInput = {
     audio?: ReferenceAudio;
 };
 
-export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string): NodeGenerationContext {
+export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, motionTransfer = false): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     const useConnectedImages = sourceNode?.type === CanvasNodeType.Config && (sourceNode.metadata?.generationMode ?? "image") === "image";
     const videoOptionsNode = useConnectedImages ? undefined : sourceNode;
     const videoTranslation = !sourceNode?.metadata?.workflowRef && isSeedAudioVideoTranslation(sourceNode?.metadata?.model || "");
-    if (!videoTranslation && sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
+    if (!motionTransfer && !videoTranslation && sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         const useReferenceOrder = connections.some((connection) => connection.toNodeId === nodeId && connection.referenceOrder !== undefined);
         return buildComposerGenerationContext(inputs, prompt, videoOptionsNode, useConnectedImages, useReferenceOrder);
     }
 
-    const advanced = buildCanvasVideoAdvancedContext(videoOptionsNode, inputs);
+    const advanced = buildCanvasVideoAdvancedContext(motionTransfer ? undefined : videoOptionsNode, inputs);
     const upstreamText = sourceNode?.metadata?.excludeUpstreamText? "": inputs
             .filter((input) => !advanced.textNodeIds.has(input.nodeId))
             .map((input) => input.text)
@@ -59,7 +59,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const effectiveReferenceImages = referenceImages.filter((image) => !frameNodeIds.has(image.id));
 
     return {
-        prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
+        prompt: motionTransfer ? "" : upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
         referenceImages: [...advanced.klingImageReferences, ...effectiveReferenceImages],
         firstFrame: frameReferences.firstFrame,
         lastFrame: frameReferences.lastFrame,

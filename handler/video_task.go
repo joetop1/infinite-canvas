@@ -93,7 +93,14 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		failAIChannelSelect(w, err, "AI 接口请求失败")
 		return
 	}
-	seedTranslation := service.IsSeedAudioVideoTranslation(parseDirectModelSpec(modelName).ModelPath)
+	modelPath := parseDirectModelSpec(modelName).ModelPath
+	seedTranslation := service.IsSeedAudioVideoTranslation(modelPath)
+	policy := channel.VideoPolicies[modelPath]
+	motionTransfer := policy.Mode == model.VideoPolicyModeMotionTransfer
+	if motionTransfer && modelPath != modelName {
+		Fail(w, "动作迁移请使用完整模型端点，移除模型参数覆写")
+		return
+	}
 	if seedTranslation && (!service.IsSeedAudioVideoTranslation(modelName) || !service.IsFalChannel(channel) || strings.TrimSpace(channel.ParameterTranslation) != "") {
 		Fail(w, "请使用已适配的 Fal 官方视频翻译端点，移除模型参数覆写和自定义参数转译")
 		return
@@ -141,7 +148,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestURL := service.BuildModelChannelURL(channel, upstreamPath)
-	if userChannelID == "" && !seedTranslation {
+	if userChannelID == "" && !seedTranslation && !motionTransfer {
 		billingQuote, err = service.PrepareVideoBilling(r.Context(), channel, modelName, billingResolution, billingSeconds, body)
 		if err != nil {
 			FailError(w, err)
@@ -162,6 +169,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	seconds, size := readVideoRequestOptions(body, contentType)
 	var source *service.SeedAudioTranslationSource
+	var motion *service.MotionVideoSource
 	var preflight func(context.Context) (service.VideoGenerationPreflight, error)
 	if seedTranslation {
 		defer func() {
@@ -181,8 +189,24 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			}
 			return prepared, err
 		}
+	} else if motionTransfer {
+		defer func() {
+			if motion != nil {
+				motion.Close()
+			}
+		}()
+		preflight = func(ctx context.Context) (prepared service.VideoGenerationPreflight, err error) {
+			motion, err = service.PrepareMotionVideoSource(ctx, channel, modelName, body)
+			if err != nil {
+				return prepared, err
+			}
+			if userChannelID == "" {
+				prepared.VideoBillingQuote, err = service.PrepareMotionVideoBilling(ctx, channel, modelName, motion.Seconds)
+				logContext.Credits = prepared.Credits
+			}
+			return prepared, err
+		}
 	}
-	policy := channel.VideoPolicies[modelName]
 	task, created, err := service.SubmitVideoGeneration(r.Context(), service.VideoGenerationInput{
 		UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username), Model: modelName,
 		ChannelID: channel.ID, UserChannelID: userChannelID, ChannelName: channel.Name,
@@ -190,7 +214,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Fingerprint: hex.EncodeToString(fingerprint[:]), Seconds: seconds, Size: size, Preflight: preflight,
 		RequestBody: logContext.RequestBody, BillingPath: upstreamPath, Credits: credits,
 		VerifyConfiguredMedia: policy.Images != nil || policy.Videos != nil || policy.Audios != nil,
-		BillingRule: billingQuote.BillingRule, BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
+		BillingRule:           billingQuote.BillingRule, BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
 	}, func(ctx context.Context) (service.VideoSubmission, error) {
 		siteHosts := []string{r.Host, r.Header.Get("X-Forwarded-Host")}
 		for _, value := range []string{r.Header.Get("Origin"), r.Referer()} {
@@ -202,6 +226,8 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if source != nil {
 			stagedBody, err = source.Stage(ctx, channel)
+		} else if motion != nil {
+			stagedBody, err = motion.Stage(ctx, channel)
 		} else {
 			stagedBody, err = service.StageFalEditMedia(ctx, channel, modelName, siteHosts, body)
 		}
@@ -210,15 +236,19 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil
 		}
 		body = stagedBody
-		body, err = service.StageSeedanceVideoMedia(ctx, modelName, siteHosts, body)
-		if err != nil {
-			saveAIProxyLog(logContext, 0, "", err.Error())
-			return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil
+		if motion == nil {
+			body, err = service.StageSeedanceVideoMedia(ctx, modelName, siteHosts, body)
+			if err != nil {
+				saveAIProxyLog(logContext, 0, "", err.Error())
+				return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil
+			}
 		}
 		logContext.RequestBody = summarizeAIRequest(body, contentType)
-		if err := service.CheckMediaContractAccess(ctx, channel, modelName, body); err != nil {
-			saveAIProxyLog(logContext, 0, "", err.Error())
-			return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil
+		if motion == nil {
+			if err := service.CheckMediaContractAccess(ctx, channel, modelName, body); err != nil {
+				saveAIProxyLog(logContext, 0, "", err.Error())
+				return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil
+			}
 		}
 		if ctx.Err() != nil {
 			return service.VideoSubmission{Rejected: true, Error: "提交已停止或素材核验超时，尚未调用模型"}, nil

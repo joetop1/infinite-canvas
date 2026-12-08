@@ -90,6 +90,55 @@ func PrepareVideoBilling(ctx context.Context, channel model.ModelChannel, name, 
 	return quote, nil
 }
 
+// PrepareMotionVideoBilling uses the server-measured duration of the exact
+// driving file that will be submitted. The final charge uses the Fal bill.
+func PrepareMotionVideoBilling(ctx context.Context, channel model.ModelChannel, name string, driverSeconds float64) (VideoBillingQuote, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return VideoBillingQuote{}, err
+	}
+	quote, err := motionVideoBillingQuote(normalizePublicSetting(settings.Public).ModelChannel.ModelCosts, channel, name, driverSeconds)
+	if err != nil {
+		return VideoBillingQuote{}, err
+	}
+	if err := EnsureFalBillingAccess(ctx, channel); err != nil {
+		return VideoBillingQuote{}, err
+	}
+	return quote, nil
+}
+
+func motionVideoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name string, driverSeconds float64) (VideoBillingQuote, error) {
+	policy := channel.VideoPolicies[name]
+	if policy.Mode != model.VideoPolicyModeMotionTransfer {
+		return VideoBillingQuote{}, safeMessageError{message: "请先配置角色图和驱动视频模板"}
+	}
+	if err := validateVideoPolicy(channel, name, policy); err != nil {
+		return VideoBillingQuote{}, err
+	}
+	if !validVideoPolicyDuration(driverSeconds) || driverSeconds < policy.Videos.MinSeconds || driverSeconds > min(policy.Videos.MaxSeconds, policy.Videos.TotalSeconds) {
+		return VideoBillingQuote{}, safeMessageError{message: "无法核对符合限制的驱动视频时长，尚未调用模型"}
+	}
+	seconds := driverSeconds
+	if policy.PrechargeBasis == model.VideoPolicyPrechargeEstimatedOutput {
+		// Short clips still need a positive reserve when a transition is trimmed.
+		seconds = max(min(1, driverSeconds), seconds+policy.OutputDurationOffsetSeconds)
+	}
+	prices := activeMotionVideoPrices(costs, []model.ModelChannel{channel})
+	if modelBillingRule(prices, name) != model.BillingRuleFalActual {
+		return VideoBillingQuote{}, safeMessageError{message: "请先同步并保存该模型的官方账单计费价格"}
+	}
+	if err := validateModelBillingRule(prices, name); err != nil {
+		return VideoBillingQuote{}, err
+	}
+	price := modelCostForResolution(prices, name, "")
+	credits := normalizeCredits(price.Credits * seconds)
+	if !validVideoPolicyDuration(credits) {
+		return VideoBillingQuote{}, safeMessageError{message: "动作迁移预扣费用无法换算，请核对单价"}
+	}
+	return VideoBillingQuote{Credits: credits, BillingRule: model.BillingRuleFalActual, BillingMode: model.BillingRuleFalActual,
+		BillingMultiplier: price.BillingMultiplier, BillingChannelFingerprint: FalBillingChannelFingerprint(channel, name)}, nil
+}
+
 // PrepareSourceVideoBilling receives the duration of the verified source file.
 // User-supplied duration fields and output options never enter this calculation.
 func PrepareSourceVideoBilling(ctx context.Context, channel model.ModelChannel, name string, verifiedSourceSeconds float64) (VideoBillingQuote, error) {
@@ -144,6 +193,9 @@ func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name
 	if path := mediaContractModelID(channel, name); channel.VideoPolicies[path].OfficialPricing.Kind != "" {
 		if path != name {
 			return VideoBillingQuote{}, safeMessageError{message: "已配置视频规则的模型需要使用无参数覆写的完整端点"}
+		}
+		if channel.VideoPolicies[path].Mode == model.VideoPolicyModeMotionTransfer {
+			return VideoBillingQuote{}, safeMessageError{message: "动作迁移须核验实际驱动视频后计算预扣"}
 		}
 		if rule != model.BillingRuleFalActual {
 			return VideoBillingQuote{}, safeMessageError{message: "请先同步并保存该模型的官方账单计费价格"}

@@ -326,6 +326,8 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 		entry.Description.Bindings["images"] = images
 	}
 	requiredNames := contractRequired(entry.Schema, 0)
+	policy, hasPolicy := configuredVideoPolicy(channel, name)
+	motion := hasPolicy && policy.Mode == model.VideoPolicyModeMotionTransfer
 	seedTranslation := IsFalChannel(channel) && IsSeedAudioVideoTranslation(path)
 	if seedTranslation {
 		language := contractTypeSchema(entry.Properties["target_language"], "string", 0)
@@ -340,7 +342,7 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 		field.Required = slices.Contains(requiredNames, field.Name) || role == "images" && IsFalNanoBanana21Edit(channel, path)
 		entry.Description.Bindings[role] = field
 	}
-	if _, ok := entry.Description.Bindings["prompt"]; !ok && mode != "upscale" && !seedTranslation {
+	if _, ok := entry.Description.Bindings["prompt"]; !ok && mode != "upscale" && !seedTranslation && !motion {
 		return fail("该模型未提供标准提示词输入，需人工适配")
 	}
 	bound := map[string]bool{}
@@ -367,7 +369,7 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 		entry.Description.ReferenceMaxSeconds = policy.ReferenceMaxSeconds
 		entry.Description.ReferenceTotalSeconds = policy.ReferenceTotalSeconds
 	}
-	if policy, ok := configuredVideoPolicy(channel, name); ok {
+	if hasPolicy {
 		if err := validateVideoPolicy(channel, name, policy); err != nil {
 			return fail(err.Error())
 		}

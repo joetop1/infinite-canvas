@@ -27,7 +27,7 @@ import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { readMediaMetadata } from "@/lib/media-metadata";
 import { isMiniMaxH3Config } from "@/lib/minimax-video";
 import { ARK_SEEDANCE_REFERENCE_LIMITS, boolConfig, configuredVideoReferenceLimits, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
-import { mediaContractReferenceError } from "@/lib/media-contract";
+import { mediaContractReferenceError, motionTransferInputError, motionTransferUploadTypes } from "@/lib/media-contract";
 import { omniReferenceLimits, selectVideoReferenceMode } from "@/lib/video-reference-mode";
 import { COGVIDEOX3_DURATIONS, isAgnesVideoV25Model, isCogVideoX3Model, isFalKlingV21MasterModel, modelKey, SEEDANCE_25_FLASH, normalizeCogVideoX3Duration, normalizeFalKlingV21Duration, supportsVideoAudioGeneration, supportsVideoFrameReferences, videoModelProfile } from "@/lib/video-model-capabilities";
 import { deleteStoredMedia, downloadRemoteMedia, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer } from "@/services/file-storage";
@@ -178,25 +178,27 @@ export default function VideoPage() {
     const videoTranslation = !videoConfig.videoWorkflowRef && isSeedAudioVideoTranslation(model, videoChannelProtocol(videoConfig, model));
     const gemini = videoConfig.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...videoConfig, model, videoModel: model }));
     const magi2 = !videoConfig.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(videoConfig, model) === "apimart";
-    const configuredLimits = !videoConfig.videoWorkflowRef ? configuredVideoReferenceLimits(modelMetadataForConfig(videoConfig, model)?.generation_contract) : undefined;
+    const contract = videoConfig.videoWorkflowRef ? undefined : modelMetadataForConfig(videoConfig, model)?.generation_contract;
+    const motionTransfer = contract?.mode === "motion_transfer";
+    const configuredLimits = configuredVideoReferenceLimits(contract);
     const referenceLimits = configuredLimits ?? (videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
         : !videoConfig.videoWorkflowRef && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS);
     const autodl = !videoConfig.videoWorkflowRef && isAutoDLConfig(videoConfig, model);
     const { data: autodlWorkflow, error: autodlError } = useAutoDLWorkflow(videoConfig, model);
     const autodlCapabilities = getAutoDLCapabilities(autodlWorkflow);
-    const canGenerate = videoTranslation ? videoReferences.length === 1 && supportsSeedAudioTargetLanguage(videoConfig.videoTargetLanguage) : gemini === "upscale" ? videoReferences.length === 1 : Boolean(prompt.trim() || videoConfig.videoWorkflowRef) || (autodl && autodlCapabilities?.promptRequired === false);
-    const translationSource = videoTranslation && videoReferences.length === 1 ? videoReferences[0] : undefined;
+    const canGenerate = motionTransfer ? !motionTransferInputError({ references, videoReferences, audioReferences, firstFrame, lastFrame }) : videoTranslation ? videoReferences.length === 1 && supportsSeedAudioTargetLanguage(videoConfig.videoTargetLanguage) : gemini === "upscale" ? videoReferences.length === 1 : Boolean(prompt.trim() || videoConfig.videoWorkflowRef) || (autodl && autodlCapabilities?.promptRequired === false);
+    const sourceVideo = (videoTranslation || motionTransfer) && videoReferences.length === 1 ? videoReferences[0] : undefined;
     useEffect(() => {
-        if (!translationSource || translationSource.durationMs) return;
+        if (!sourceVideo || sourceVideo.durationMs) return;
         let active = true;
-        void resolveMediaUrl(translationSource.storageKey, translationSource.url)
+        void resolveMediaUrl(sourceVideo.storageKey, sourceVideo.url)
             .then((url) => readMediaMetadata(url, "video"))
             .then((metadata) => {
-                if (active) setVideoReferences((references) => references.map((item) => item.id === translationSource.id ? { ...item, ...metadata } : item));
+                if (active) setVideoReferences((references) => references.map((item) => item.id === sourceVideo.id ? { ...item, ...metadata } : item));
             })
             .catch(() => { /* The account proxy will check the clip before charging. */ });
         return () => { active = false; };
-    }, [translationSource]);
+    }, [sourceVideo]);
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const klingWorkbench = videoConfig.videoWorkflowRef ? null : resolveKlingWorkbenchConfig(videoConfig, model);
     const klingWorkbenchVariant = klingWorkbench?.variant || "";
@@ -408,13 +410,20 @@ export default function VideoPage() {
     };
 
     const addReferences = async (files?: FileList | null) => {
-        const selectedFiles = Array.from(files || []);
+        let selectedFiles = Array.from(files || []);
+        if (motionTransfer) {
+            const allowed = motionTransferUploadTypes(contract).split(",");
+            const supported = selectedFiles.filter((file) => allowed.some((type) => type === file.type || type.endsWith("/*") && file.type.startsWith(type.slice(0, -1))));
+            if (supported.length !== selectedFiles.length) message.warning("请使用模型支持的角色图及驱动视频格式");
+            selectedFiles = supported;
+        }
         const unsupported = videoTranslation ? selectedFiles.filter((file) => !isSeedAudioTranslationVideo(file)) : gemini ? selectedFiles.filter((file) => !file.type.startsWith("video/") && !(gemini === "reference-to-video" && file.type.startsWith("image/"))) : isKlingWorkbench ? selectedFiles.filter((file) => (!file.type.startsWith("image/") || referenceImageLimit === 0) && (!file.type.startsWith("video/") || !klingAcceptsVideoReferences)) : selectedFiles.filter((file) => !file.type.startsWith("image/") && !file.type.startsWith("video/") && !isSupportedAudioFile(file));
         if (unsupported.length) message.warning(videoTranslation ? "视频翻译仅接受 MP4 或 MOV 原视频" : isKlingWorkbench ? `当前 Kling 模型仅支持${klingAcceptsVideoReferences ? "参考图和参考视频" : "参考图"}` : "已忽略不支持的参考素材，请使用图片、mp4/mov 视频或 mp3/wav 音频");
-        const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/") && file.size <= SEEDANCE_REFERENCE_LIMITS.imageMaxBytes).slice(0, Math.max(0, referenceImageLimit - references.length));
+        const imageMaxBytes = motionTransfer ? referenceLimits.imageMaxBytes : SEEDANCE_REFERENCE_LIMITS.imageMaxBytes;
+        const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/") && file.size <= imageMaxBytes).slice(0, Math.max(0, referenceImageLimit - references.length));
         const videoFiles = isKlingWorkbench && !klingAcceptsVideoReferences ? [] : selectedFiles.filter((file) => (videoTranslation ? isSeedAudioTranslationVideo(file) : file.type.startsWith("video/")) && file.size <= referenceLimits.videoMaxBytes).slice(0, Math.max(0, videoReferenceLimit - videoReferences.length));
         const audioFiles = isKlingWorkbench || gemini || videoTranslation ? [] : selectedFiles.filter((file) => isSupportedAudioFile(file) && file.size <= SEEDANCE_REFERENCE_LIMITS.audioMaxBytes).slice(0, referenceLimits.audios - audioReferences.length);
-        if (selectedFiles.some((file) => file.type.startsWith("image/") && file.size > SEEDANCE_REFERENCE_LIMITS.imageMaxBytes)) message.warning("已忽略超过 30MB 的参考图");
+        if (selectedFiles.some((file) => file.type.startsWith("image/") && file.size > imageMaxBytes)) message.warning(motionTransfer ? `角色图不能超过 ${imageMaxBytes / 1000000} MB` : "已忽略超过 30MB 的参考图");
         if (selectedFiles.some((file) => file.type.startsWith("video/") && file.size > referenceLimits.videoMaxBytes)) message.warning(`已忽略超过 ${referenceLimits.videoMaxBytes / 1024 / 1024}MB 的参考视频`);
         if (selectedFiles.some((file) => isSupportedAudioFile(file) && file.size > SEEDANCE_REFERENCE_LIMITS.audioMaxBytes)) message.warning("已忽略超过 15MB 的参考音频");
         const hideLoading = imageFiles.length ? message.loading("正在上传参考图...", 0) : null;
@@ -663,7 +672,8 @@ export default function VideoPage() {
             return null;
         }
         const metadata = modelMetadataForConfig(configValue, modelValue);
-        if (metadata?.generation_contract?.mediaLimits) {
+        const motionTransfer = metadata?.generation_contract?.mode === "motion_transfer";
+        if (metadata?.generation_contract?.mediaLimits || motionTransfer) {
             const reason = mediaContractReferenceError(metadata, { references: referenceItems, videoReferences: videoReferenceItems, audioReferences: audioReferenceItems, firstFrame: firstFrameItem, lastFrame: lastFrameItem });
             if (reason) { message.error(reason); return null; }
         }
@@ -676,7 +686,7 @@ export default function VideoPage() {
         const omni = kieKlingOmniVariant(configValue, modelValue);
         const acceptsVideoReferences = omni === "reference-to-video" || omni === "transformation";
         const supportsElements = omni !== "transformation";
-        if (!text && !videoTranslation && gemini !== "upscale" && !isAutoDLConfig(configValue, modelValue)) {
+        if (!text && !motionTransfer && !videoTranslation && gemini !== "upscale" && !isAutoDLConfig(configValue, modelValue)) {
             message.error("请输入视频提示词");
             return null;
         }
@@ -684,6 +694,9 @@ export default function VideoPage() {
             message.warning("请先完成配置");
             openConfigDialog(true);
             return null;
+        }
+        if (motionTransfer) {
+            return { text: "", model: modelValue, config: { ...buildVideoConfig(configValue, modelValue), videoSeconds: "", vquality: "" }, references: [...referenceItems], firstFrame: null, lastFrame: null, videoReferences: [...videoReferenceItems], audioReferences: [], taskCount: normalizeVideoCount(taskCountValue) };
         }
         if (videoTranslation) {
             const error = seedAudioTranslationInputError(configValue.videoTargetLanguage, { references: referenceItems, firstFrame: firstFrameItem, lastFrame: lastFrameItem, videoReferences: videoReferenceItems, audioReferences: audioReferenceItems });
@@ -1544,7 +1557,7 @@ export default function VideoPage() {
             <input
                 ref={fileInputRef}
                 type="file"
-                accept={videoTranslation ? "video/mp4,video/quicktime,.mp4,.mov" : isKlingWorkbench ? (klingAcceptsVideoReferences ? "image/*,video/mp4,video/quicktime" : "image/*") : "image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"}
+                accept={motionTransfer ? motionTransferUploadTypes(contract) : videoTranslation ? "video/mp4,video/quicktime,.mp4,.mov" : isKlingWorkbench ? (klingAcceptsVideoReferences ? "image/*,video/mp4,video/quicktime" : "image/*") : "image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"}
                 multiple
                 className="hidden"
                 onChange={(event) => {
@@ -1688,15 +1701,16 @@ function WorkbenchPanel({
     const templateInputImageCount = pickerUsesFrames ? frameCount : Math.min(references.length, 10) + frameCount;
     const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
     const sourceDurationMs = videoReferences.length === 1 ? videoReferences[0].durationMs : undefined;
-    const videoPolicy = modelMetadataForConfig(config, model)?.generation_contract;
+    const videoPolicy = config.videoWorkflowRef ? undefined : modelMetadataForConfig(config, model)?.generation_contract;
+    const motionTransfer = videoPolicy?.mode === "motion_transfer";
     const credits = requestCreditCost({ channelMode: config.channelMode, modelCosts, model, resolution: config.vquality, seconds: config.videoSeconds, sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined, videoPolicy, inputVideoCount: pickerUsesFrames ? 0 : videoReferences.length, inputImageCount: Number(pickerReferences.hasImageReferences), templateInputImageCount });
-    const billingRate = modelCreditRate(modelCosts, model, config.vquality);
+    const billingRate = modelCreditRate(modelCosts, model, config.vquality, motionTransfer);
     const actualBilling = billingRate?.billingMode === "fal_actual";
     const sourceBilling = billingRate?.billingRule === "fal_actual_source_video";
     const creditEstimate = config.channelMode === "remote" && !config.videoWorkflowRef ? (
         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-            {sourceBilling ? "按原视频时长预扣" : actualBilling ? geminiVideoUsesSourceDuration(model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算" : "预估"}
-            {credits === null ? sourceBilling && billingRate ? ` ${billingRate.credits} 点／秒，等待确认原片时长` : "待确认" : <><CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点</>}
+            {motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : sourceBilling ? "按原视频时长预扣" : actualBilling ? geminiVideoUsesSourceDuration(model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算" : "预估"}
+            {credits === null ? motionTransfer && billingRate ? "，提交前核验驱动视频时长" : sourceBilling && billingRate ? ` ${billingRate.credits} 点／秒，等待确认原片时长` : "待确认" : <><CreditSymbol />{(Math.round(credits * taskCount * 100) / 100).toLocaleString()} 点</>}
             {taskCount > 1 ? `（${taskCount} 个任务）` : ""}
             {actualBilling ? `；待官方完整账单 × ${billingRate?.billingMultiplier} 倍结算、多退少补${!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}` : ""}
         </span>
@@ -1781,7 +1795,7 @@ function WorkbenchPanel({
                 <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-stone-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
                     <div className="flex flex-col gap-3">
                         <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-                            {videoTranslation ? <div className="self-center text-sm text-muted-foreground">{seedAudioTranslationHint}</div> : <Input.TextArea
+                            {motionTransfer || videoTranslation ? <div className="self-center text-sm text-muted-foreground">{motionTransfer ? "添加一张角色图和一段驱动视频" : seedAudioTranslationHint}</div> : <Input.TextArea
                                 value={prompt}
                                 disabled={gemini === "upscale"}
                                 maxLength={gemini ? 20000 : undefined}
@@ -1794,7 +1808,7 @@ function WorkbenchPanel({
                                 }}
                             />}
                             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                                {videoTranslation ? null : <>
+                                {videoTranslation || motionTransfer ? null : <>
                                     <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
                                     <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
                                 </>}
@@ -1821,7 +1835,7 @@ function WorkbenchPanel({
                                 模型
                                 <ModelPicker config={config} value={model} channelId={config.videoChannelId} workflowRef={config.videoWorkflowRef} onWorkflowChange={(value) => updateConfig("videoWorkflowRef", value)} onChange={handleVideoModelChange} capability="video" {...pickerReferences} className="canvas-compact-control !h-11 !rounded-xl" onMissingConfig={() => openConfigDialog(false)} fullWidth />
                             </label>
-                            {videoTranslation ? (
+                            {motionTransfer ? null : videoTranslation ? (
                                 <QuickSelect label="目标语言" value={config.videoTargetLanguage || ""} options={[{ value: "", label: "请选择" }, ...seedAudioTranslationLanguages]} onChange={(value) => updateConfig("videoTargetLanguage", value)} />
                             ) : klingBottom ? (
                                 <KlingV26BottomSettings config={config} updateConfig={updateConfig} generateAudio={generateAudio} isKlingV3={klingBottomVariant === "v3"} />
@@ -1868,7 +1882,7 @@ function WorkbenchPanel({
                 <WorkbenchHeader currentLayout={currentLayout} onLayoutChange={onLayoutChange} />
             </div>
             <div className="thin-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
-                {videoTranslation ? null : <WorkbenchSection title="提示词">
+                {videoTranslation || motionTransfer ? null : <WorkbenchSection title="提示词">
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPastePrompt}>读取剪贴板</Button>
@@ -1880,13 +1894,13 @@ function WorkbenchPanel({
                     </div>
                 </WorkbenchSection>}
                 {referenceModeControl}
-                {frameReferencesEnabled || ((gemini || videoTranslation) && (firstFrame || lastFrame)) ? (
-                    <WorkbenchSection title={gemini || videoTranslation ? "请移除首尾帧" : "首尾帧"} count={[firstFrame, lastFrame].filter(Boolean).length}>
+                {(!motionTransfer && frameReferencesEnabled) || ((gemini || videoTranslation || motionTransfer) && (firstFrame || lastFrame)) ? (
+                    <WorkbenchSection title={gemini || videoTranslation || motionTransfer ? "请移除首尾帧" : "首尾帧"} count={[firstFrame, lastFrame].filter(Boolean).length}>
                         <FrameReferenceStrip firstFrame={firstFrame} lastFrame={lastFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onRemoveFrame={onRemoveFrame} />
                     </WorkbenchSection>
                 ) : null}
                 {!omniLimits || referenceMode === "omni" ? <>
-                {(!videoTranslation && (!gemini || gemini === "reference-to-video") || Boolean(references.length)) ? <WorkbenchSection title="参考图" count={references.length}>
+                {(!videoTranslation && (!gemini || gemini === "reference-to-video") || Boolean(references.length)) ? <WorkbenchSection title={motionTransfer ? "角色图" : "参考图"} count={references.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteReferences}>剪切板</Button>
@@ -1896,7 +1910,7 @@ function WorkbenchPanel({
                         <ReferenceImageStrip references={references} maxCount={referenceLimits.images} onRemoveReference={onRemoveReference} onMoveReference={onMoveReference} />
                     </div>
                 </WorkbenchSection> : null}
-                <WorkbenchSection title={videoTranslation || (gemini && gemini !== "reference-to-video") ? "原视频" : "参考视频"} count={videoReferences.length}>
+                <WorkbenchSection title={motionTransfer ? "驱动视频" : videoTranslation || (gemini && gemini !== "reference-to-video") ? "原视频" : "参考视频"} count={videoReferences.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteVideoReferences}>剪贴板</Button>
@@ -1906,7 +1920,7 @@ function WorkbenchPanel({
                         <ReferenceVideoStrip references={videoReferences} maxCount={referenceLimits.videos} onRemoveReference={onRemoveVideoReference} onMoveReference={onMoveVideoReference} />
                     </div>
                 </WorkbenchSection>
-                {(!videoTranslation && !gemini || Boolean(audioReferences.length)) ? <WorkbenchSection title="参考音频" count={audioReferences.length}>
+                {(!videoTranslation && !gemini && !motionTransfer || Boolean(audioReferences.length)) ? <WorkbenchSection title="参考音频" count={audioReferences.length}>
                     <div className="space-y-2">
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteAudioReferences}>剪贴板</Button>
@@ -2202,7 +2216,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, has
             <WorkbenchSection title="模型">
                 <ModelPicker config={config} value={model} channelId={config.videoChannelId} workflowRef={config.videoWorkflowRef} onWorkflowChange={(value) => updateConfig("videoWorkflowRef", value)} onChange={handleVideoModelChange} capability="video" hasImageReferences={hasImageReferences} hasVideoReferences={hasVideoReferences} hasAudioReferences={hasAudioReferences} fullWidth onMissingConfig={() => openConfigDialog(false)} />
             </WorkbenchSection>
-            <VideoSettingsPanel config={config} modelName={model} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-3" />
+            {config.videoWorkflowRef || modelMetadataForConfig(config, model)?.generation_contract?.mode !== "motion_transfer" ? <VideoSettingsPanel config={config} modelName={model} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-3" /> : null}
         </div>
     );
 }

@@ -40,23 +40,36 @@ type ModelChannel struct {
 
 // VideoModelPolicy applies to one exact Fal endpoint in a system channel.
 type VideoModelPolicy struct {
-	AutoOutputSeconds    float64                    `json:"autoOutputSeconds,omitempty"`
-	VideoInputMultiplier float64                    `json:"videoInputMultiplier,omitempty"`
-	Images               *VideoPolicyMediaLimits    `json:"images,omitempty"`
-	Videos               *VideoPolicyMediaLimits    `json:"videos,omitempty"`
-	Audios               *VideoPolicyMediaLimits    `json:"audios,omitempty"`
-	OfficialPricing      VideoPolicyOfficialPricing `json:"officialPricing"`
+	Mode                        string                     `json:"mode,omitempty"`
+	PrechargeBasis              string                     `json:"prechargeBasis,omitempty"`
+	OutputDurationOffsetSeconds float64                    `json:"outputDurationOffsetSeconds,omitempty"`
+	AutoOutputSeconds           float64                    `json:"autoOutputSeconds,omitempty"`
+	VideoInputMultiplier        float64                    `json:"videoInputMultiplier,omitempty"`
+	Images                      *VideoPolicyMediaLimits    `json:"images,omitempty"`
+	Videos                      *VideoPolicyMediaLimits    `json:"videos,omitempty"`
+	Audios                      *VideoPolicyMediaLimits    `json:"audios,omitempty"`
+	OfficialPricing             VideoPolicyOfficialPricing `json:"officialPricing"`
 }
 
 type VideoPolicyMediaLimits struct {
-	MaxItems     int     `json:"maxItems"`
-	MinSeconds   float64 `json:"minSeconds,omitempty"`
-	MaxSeconds   float64 `json:"maxSeconds,omitempty"`
-	TotalSeconds float64 `json:"totalSeconds,omitempty"`
-	MaxBytes     int64   `json:"maxBytes"`
+	MaxItems     int      `json:"maxItems"`
+	MinSeconds   float64  `json:"minSeconds,omitempty"`
+	MaxSeconds   float64  `json:"maxSeconds,omitempty"`
+	TotalSeconds float64  `json:"totalSeconds,omitempty"`
+	MaxBytes     int64    `json:"maxBytes"`
+	Formats      []string `json:"formats,omitempty"`
+	MinSide      int      `json:"minSide,omitempty"`
+	MaxShortSide int      `json:"maxShortSide,omitempty"`
+	MaxLongSide  int      `json:"maxLongSide,omitempty"`
 }
 
-const VideoPriceMappingFalToken = "fal_video_token"
+const (
+	VideoPolicyModeMotionTransfer       = "motion_transfer"
+	VideoPolicyPrechargeDriverDuration  = "driver_duration"
+	VideoPolicyPrechargeEstimatedOutput = "estimated_output_duration"
+	VideoPriceMappingFalToken           = "fal_video_token"
+	VideoPriceMappingFalFlatSeconds     = "fal_flat_seconds"
+)
 
 type VideoPolicyOfficialPricing struct {
 	Kind        string   `json:"kind"`

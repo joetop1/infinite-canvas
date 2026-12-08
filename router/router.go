@@ -167,6 +167,7 @@ func New() *gin.Engine {
 	admin.POST("/settings/channel-prices", gin.WrapF(handler.AdminChannelPrices))
 	admin.POST("/settings/channel-contracts", gin.WrapF(handler.AdminChannelContracts))
 	admin.POST("/settings/channel-test", gin.WrapF(handler.AdminTestChannelModel))
+	admin.POST("/settings/model-description/translate", gin.WrapF(handler.AdminTranslateModelDescription))
 	admin.POST("/workflow-providers/runninghub/inspect", gin.WrapF(handler.AdminRunningHubInspect))
 	admin.GET("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))
 	admin.POST("/comfy-bridges", gin.WrapF(handler.AdminComfyBridges))

@@ -31,6 +31,7 @@ export type CatalogModel = {
     priceUnit: string;
     billingRule?: AdminBillingRule;
     billingMode?: "fal_actual";
+    prechargeBasis?: "driver_duration" | "estimated_output_duration";
     billingMultiplier?: number;
     inputTokenCreditsPerMillion?: number;
     prices: Array<{ label: string; credits: number | null; inputImageCredits?: number }>;
@@ -109,21 +110,23 @@ export function buildModelCatalog(settings: AdminPublicModelChannelSettings | un
                 .map((id) => {
                     const metadata = channel.modelMetadata?.[id];
                     const contract = metadata?.generation_contract;
+                    const motionTransfer = contract?.mode === "motion_transfer";
                     const category = modelCategories.find((item) => modelMatchesCapability(id, item.value, channel.protocol, channel.modelCapabilities))?.value || "text";
                     const idError = channel.parameterTranslationModels?.includes(id) ? "" : channelModelIdError(channel.protocol, id);
                     const costRows = settings.modelCosts.filter((rate) => rate.model.trim() === id);
                     const rule = costRows.find((rate) => rate.billingRule)?.billingRule;
-                    const billing = costRows.find((rate) => rate.model === id && rate.billingMode === "fal_actual");
+                    const billing = costRows.find((rate) => rate.billingMode === "fal_actual" && (!motionTransfer || !rate.resolution?.trim()));
                     const sourceVideoNeedsPricing = isSeedAudioVideoTranslation(id, channel.protocol) && rule !== "fal_actual_source_video";
-                    const status: CatalogModel["status"] = contract?.status === "syncing" ? "syncing" : contract?.status === "unadapted" || idError || sourceVideoNeedsPricing ? "pending" : "ready";
-                    const reason = contract?.reason || idError || (sourceVideoNeedsPricing ? "等待配置源视频时长计费" : "");
+                    const motionNeedsPricing = motionTransfer && (billing?.billingRule !== "fal_actual" || billing.credits <= 0);
+                    const status: CatalogModel["status"] = contract?.status === "syncing" ? "syncing" : contract?.status === "unadapted" || idError || sourceVideoNeedsPricing || motionNeedsPricing ? "pending" : "ready";
+                    const reason = contract?.reason || idError || (sourceVideoNeedsPricing ? "等待配置源视频时长计费" : motionNeedsPricing ? "等待同步动作迁移官方秒价" : "");
                     const name = metadata?.name?.replace(/^[^:]+:\s*/, "") || (category === "image" ? imageModelDisplayName(id, metadata) : category === "video" ? videoModelDisplayName(id) : id);
                     const capabilityTags = status !== "ready" ? [] : category === "image" ? imageModelPickerTags(metadata) : category === "video" ? videoModelPickerTags(id, channel.protocol, metadata) : category === "audio" ? ["音频生成"] : ["文本问答"];
-                    const type = modelType(id, category, metadata?.category);
+                    const type = motionTransfer ? "动作迁移" : modelType(id, category, metadata?.category);
                     const description = metadata?.description?.trim() || `支持${type}，可用参数与能力见下方标签。`;
                     const thumbnail = thumbnailURL(metadata?.thumbnail_url);
                     const tags = [...new Set([...(metadata?.tags || []), ...capabilityTags])];
-                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, ...(rule ? { billingRule: rule } : {}), priceUnit: modelPriceUnit(rule, category), prices: modelPrices(id, category, costRows, rule) };
+                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, ...(rule ? { billingRule: rule } : {}), ...(motionTransfer ? { prechargeBasis: contract.prechargeBasis } : {}), priceUnit: modelPriceUnit(rule, category), prices: motionTransfer ? [{ label: "统一秒价", credits: motionNeedsPricing ? null : billing?.credits ?? null }] : modelPrices(id, category, costRows, rule) };
                 });
         })
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.channel.localeCompare(b.channel, "zh-CN"));

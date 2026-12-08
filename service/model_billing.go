@@ -31,6 +31,32 @@ func validateModelBillingRules(costs []model.ModelCost) error {
 	return nil
 }
 
+// Motion policies activate only the endpoint's default price. Stored tiers
+// remain available if an administrator switches that model to another template.
+func activeMotionVideoPrices(costs []model.ModelCost, channels []model.ModelChannel) []model.ModelCost {
+	motion := map[string]bool{}
+	for _, channel := range channels {
+		if !channel.Enabled {
+			continue
+		}
+		for name, policy := range channel.VideoPolicies {
+			if policy.Mode == model.VideoPolicyModeMotionTransfer {
+				motion[name] = true
+			}
+		}
+	}
+	if len(motion) == 0 {
+		return costs
+	}
+	active := make([]model.ModelCost, 0, len(costs))
+	for _, price := range costs {
+		if !motion[price.Model] || strings.TrimSpace(price.Resolution) == "" {
+			active = append(active, price)
+		}
+	}
+	return active
+}
+
 func modelHasResolutionPrices(costs []model.ModelCost, name string) bool {
 	for _, price := range costs {
 		if price.Model == name && strings.TrimSpace(price.Resolution) != "" {

@@ -38,6 +38,26 @@ func videoMediaGroups(policy model.VideoModelPolicy) []videoMediaGroup {
 }
 
 func applyVideoPolicyToContract(contract *model.MediaContract, policy model.VideoModelPolicy) error {
+	if policy.Mode == model.VideoPolicyModeMotionTransfer {
+		image, video := contract.Bindings["images"], contract.Bindings["videos"]
+		if contract.Capability != "video" || image.Type != "string" || !image.Required || video.Type != "string" || !video.Required {
+			return fmt.Errorf("此模板需要官方规范提供单张必填角色图和单段必填驱动视频")
+		}
+		for role, field := range contract.Bindings {
+			if role != "images" && role != "videos" && field.Required {
+				return fmt.Errorf("官方规范还要求填写 %s，当前动作迁移模板无法映射", field.Name)
+			}
+		}
+		image.MaxItems, video.MaxItems = 1, 1
+		contract.Bindings = map[string]model.MediaContractField{"images": image, "videos": video}
+		contract.RequiresReference = true
+		contract.MaxReferences = 2
+		contract.MediaLimits = map[string]model.VideoPolicyMediaLimits{"images": *policy.Images, "videos": *policy.Videos}
+		contract.Mode = policy.Mode
+		contract.PrechargeBasis = policy.PrechargeBasis
+		contract.OutputDurationOffsetSeconds = policy.OutputDurationOffsetSeconds
+		return nil
+	}
 	if contract.Capability != "video" || contract.Bindings["duration"].Name == "" || contract.Bindings["resolution"].Name == "" {
 		return fmt.Errorf("此规则需要官方视频规范提供时长和分辨率字段")
 	}
@@ -96,6 +116,15 @@ func videoPolicyReferences(contract model.MediaContract, group videoMediaGroup, 
 }
 
 func validateVideoPolicyInput(contract model.MediaContract, policy model.VideoModelPolicy, input map[string]any) error {
+	if policy.Mode == model.VideoPolicyModeMotionTransfer {
+		for _, role := range []string{"images", "videos"} {
+			value, _ := input[contract.Bindings[role].Name].(string)
+			if strings.TrimSpace(value) == "" {
+				return fmt.Errorf("动作迁移需要一张角色图和一段驱动视频")
+			}
+		}
+		return nil
+	}
 	if task := contractText(input["task"]); task != "" && task != "reference" {
 		return fmt.Errorf("此计费配置仅支持常规参考生成")
 	}

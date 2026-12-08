@@ -61,6 +61,10 @@ function videoReferenceSupport(id: string, protocol: string, metadata?: Provider
 export function videoModelPickerTags(id: string, protocol: string, metadata?: ProviderModelMetadata) {
     const contract = metadata?.generation_contract;
     if (contract && contract.status !== "ready") return [contract.status === "syncing" ? "规范同步中" : "待适配", contract.reason || "暂不可生成"];
+    if (contract?.mode === "motion_transfer") {
+        const maxSeconds = contract.mediaLimits?.videos?.maxSeconds;
+        return maxSeconds ? ["角色图＋驱动视频", `驱动视频最多 ${maxSeconds} 秒`] : ["角色图＋驱动视频"];
+    }
     const gemini = geminiVideoOperation(id, protocol);
     if (gemini) return [gemini === "upscale" ? "720p–4K" : "360p–4K", gemini === "extend" ? "新增3–10秒" : gemini === "reference-to-video" ? "3–15秒 · 最多10图/3视频" : "原片≤15秒", geminiVideoLabels[gemini]];
     if (supportsVideoEditing(id, protocol)) return [id.includes("/pro/") ? "1080p" : "720p", "原视频 3–15秒", "保留原声", "视频编辑"];

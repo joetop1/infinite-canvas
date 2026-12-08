@@ -30,9 +30,10 @@ type ChannelModelSelectorModalProps = {
     onFetchModels: (query: string) => Promise<string[] | ChannelModelCatalog | undefined>;
     onSyncContracts?: (models: string[]) => Promise<ChannelModelCatalog | undefined>;
     onModelsFetched?: (models: string[]) => void;
+    onTranslateDescription?: (model: string, original: string) => Promise<{ original: string; description: string }>;
 };
 
-export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = false, parameterTranslation, models, sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched, onSyncContracts }: ChannelModelSelectorModalProps) {
+export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = false, parameterTranslation, models, sourceModels = [], onCancel, onConfirm, onFetchModels, onModelsFetched, onSyncContracts, onTranslateDescription }: ChannelModelSelectorModalProps) {
     const { message } = App.useApp();
     const modelLabel = useAutoDLWorkflowNames(channel ? [channel] : []);
     const [source, setSource] = useState(() => uniqueModels(sourceModels));
@@ -48,6 +49,8 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
     const [isTranslationOpen, setIsTranslationOpen] = useState(false);
     const [modelCapabilities, setModelCapabilities] = useState<ModelCapabilities>(() => ({ ...channel?.modelCapabilities }));
     const [modelMetadata, setModelMetadata] = useState<ModelMetadata>(() => ({ ...channel?.modelMetadata }));
+    const [descriptionDraft, setDescriptionDraft] = useState<{ model: string; original: string; description: string }>();
+    const [translatingDescription, setTranslatingDescription] = useState(false);
     const isClassifying = activeTab === "classification";
     const groups = useMemo(() => buildModelGroups(source, existing), [source, existing]);
     const activeModels = useMemo(() => {
@@ -70,7 +73,7 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
             const fetchedModels = Array.isArray(fetched) ? fetched : fetched.models;
             if (!Array.isArray(fetched)) {
                 setModelCapabilities((current) => ({ ...fetched.modelCapabilities, ...current }));
-                setModelMetadata((current) => ({ ...current, ...fetched.modelMetadata }));
+                setModelMetadata((current) => mergeCatalogMetadata(current, fetched.modelMetadata));
             }
             onModelsFetched?.(fetchedModels);
             if (!fetchedModels.length) {
@@ -116,7 +119,7 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
         try {
             const catalog = await onSyncContracts(selected);
             if (!catalog) return;
-            setModelMetadata((current) => ({ ...current, ...catalog.modelMetadata }));
+            setModelMetadata((current) => mergeCatalogMetadata(current, catalog.modelMetadata));
             setModelCapabilities((current) => ({ ...current, ...catalog.modelCapabilities }));
             const ready = Object.values(catalog.modelMetadata).filter((item) => item.generation_contract?.status === "ready").length;
             message.info(`规范同步完成：${ready} 个已适配，${selected.length - ready} 个待适配`);
@@ -137,6 +140,40 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
             setSaving(false);
         }
     };
+    const editDescription = (model: string) => {
+        const item = modelMetadata[model];
+        setDescriptionDraft({
+            model,
+            original: item?.description_original ?? item?.description ?? "",
+            description: item?.description_original !== undefined ? item.description ?? "" : "",
+        });
+    };
+    const translateDescription = async () => {
+        if (!onTranslateDescription || !descriptionDraft) return;
+        const { model, original } = descriptionDraft;
+        setTranslatingDescription(true);
+        try {
+            const result = await onTranslateDescription(model, original);
+            setDescriptionDraft({ model, ...result });
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "翻译模型简介失败");
+        } finally {
+            setTranslatingDescription(false);
+        }
+    };
+    const applyDescription = () => {
+        if (!descriptionDraft?.description.trim()) return;
+        const { model, original, description } = descriptionDraft;
+        setModelMetadata((current) => ({
+            ...current,
+            [model]: { ...current[model], description_original: original.trim(), description: description.trim() },
+        }));
+        setDescriptionDraft(undefined);
+        message.success("已应用到渠道表单，请保存渠道设置");
+    };
+    const descriptionButton = (model: string) => onTranslateDescription && selected.includes(model) ? (
+        <Button size="small" type="link" onClick={() => editDescription(model)}>模型简介</Button>
+    ) : null;
 
     return (
         <>
@@ -226,12 +263,16 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
                                         onChange={(value) => setModelCapabilities((current) => ({ ...current, [model]: value as ModelCapability }))}
                                         style={{ flexShrink: 0 }}
                                     />
+                                    {descriptionButton(model)}
                                 </Flex>
                             ) : (
-                                <Checkbox key={model} checked={selected.includes(model)} onChange={(event) => toggleModel(model, event.target.checked)}>
-                                    <Typography.Text title={model} style={{ wordBreak: "break-all" }}>{modelLabel(model, channel)}</Typography.Text>
-                                    {modelMetadata[model]?.generation_contract ? <Typography.Text type="secondary" title={modelMetadata[model].generation_contract?.reason}> · {modelMetadata[model].generation_contract?.status === "ready" ? "已适配" : "待适配"}</Typography.Text> : null}
-                                </Checkbox>
+                                <Flex key={model} align="start" justify="space-between" gap={4}>
+                                    <Checkbox checked={selected.includes(model)} onChange={(event) => toggleModel(model, event.target.checked)} style={{ minWidth: 0 }}>
+                                        <Typography.Text title={model} style={{ wordBreak: "break-all" }}>{modelLabel(model, channel)}</Typography.Text>
+                                        {modelMetadata[model]?.generation_contract ? <Typography.Text type="secondary" title={modelMetadata[model].generation_contract?.reason}> · {modelMetadata[model].generation_contract?.status === "ready" ? "已适配" : "待适配"}</Typography.Text> : null}
+                                    </Checkbox>
+                                    {descriptionButton(model)}
+                                </Flex>
                             ))}
                         </div>
                     ) : (
@@ -242,6 +283,49 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
                 </div>
             </Flex>
         </Modal>
+        {descriptionDraft && <Modal
+            title="模型简介"
+            open
+            onCancel={() => setDescriptionDraft(undefined)}
+            closable={!translatingDescription}
+            keyboard={!translatingDescription}
+            mask={{ closable: !translatingDescription }}
+            footer={
+                <Space>
+                    <Button disabled={translatingDescription} onClick={() => setDescriptionDraft(undefined)}>取消</Button>
+                    <Button loading={translatingDescription} disabled={!descriptionDraft.original.trim() && channel?.protocol !== "fal"} onClick={() => void translateDescription()}>一键翻译成中文</Button>
+                    <Button type="primary" disabled={translatingDescription || !descriptionDraft.description.trim()} onClick={applyDescription}>应用简介</Button>
+                </Space>
+            }
+        >
+            <Flex vertical gap={12}>
+                <Typography.Text code>{descriptionDraft.model}</Typography.Text>
+                <label>
+                    <Typography.Text>简介原文</Typography.Text>
+                    <Input.TextArea
+                        aria-label="简介原文"
+                        autoSize={{ minRows: 3, maxRows: 6 }}
+                        maxLength={4000}
+                        disabled={translatingDescription}
+                        placeholder={channel?.protocol === "fal" ? "留空时读取 Fal 官方简介" : "粘贴需要翻译的模型简介"}
+                        value={descriptionDraft.original}
+                        onChange={(event) => setDescriptionDraft({ ...descriptionDraft, original: event.target.value, description: "" })}
+                    />
+                </label>
+                <label>
+                    <Typography.Text>中文简介</Typography.Text>
+                    <Input.TextArea
+                        aria-label="中文简介"
+                        autoSize={{ minRows: 3, maxRows: 6 }}
+                        maxLength={4000}
+                        disabled={translatingDescription}
+                        value={descriptionDraft.description}
+                        onChange={(event) => setDescriptionDraft({ ...descriptionDraft, description: event.target.value })}
+                    />
+                </label>
+                <Typography.Text type="secondary">翻译使用已配置的文本模型。保存渠道后，模型广场会显示这里填写的简介。</Typography.Text>
+            </Flex>
+        </Modal>}
         {isTranslationOpen && <ChannelParameterTranslationEditor name={channel?.name} baseUrl={channel?.baseUrl} models={selected} value={translation ?? parameterTranslation ?? ""} onSave={setTranslation} onClose={() => setIsTranslationOpen(false)} />}
         </>
     );
@@ -256,4 +340,17 @@ function buildModelGroups(sourceModels: string[], existingModels: string[]): Rec
 
 function uniqueModels(models: string[]) {
     return Array.from(new Set(models.filter(Boolean)));
+}
+
+function mergeCatalogMetadata(current: ModelMetadata, incoming: ModelMetadata): ModelMetadata {
+    const merged = { ...current };
+    for (const [model, metadata] of Object.entries(incoming)) {
+        const saved = current[model];
+        merged[model] = { ...saved, ...metadata };
+        if (saved?.description_original !== undefined) {
+            merged[model].description_original = saved.description_original;
+            merged[model].description = saved.description;
+        }
+    }
+    return merged;
 }

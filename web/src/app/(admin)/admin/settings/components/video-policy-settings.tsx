@@ -14,6 +14,17 @@ const materialKinds = [
 ] as const;
 
 const emptyPolicy: AdminVideoModelPolicy = { officialPricing: { kind: "fal_video_token", resolutions: [] } };
+const emptyMotionPolicy: AdminVideoModelPolicy = {
+    mode: "motion_transfer",
+    prechargeBasis: "driver_duration",
+    officialPricing: { kind: "fal_flat_seconds", resolutions: [] },
+    images: { maxItems: 1 },
+    videos: { maxItems: 1 },
+};
+const motionSlots = [
+    { key: "images", label: "角色图", formats: ["jpeg", "png", "webp"] },
+    { key: "videos", label: "驱动视频", formats: ["mp4", "mov", "webm"] },
+] as const;
 
 function materialError(policy: AdminVideoModelPolicy) {
     for (const { key, label } of materialKinds) {
@@ -37,6 +48,7 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
     const [index, setIndex] = useState<number>();
     const [models, setModels] = useState<string[]>([]);
     const [policy, setPolicy] = useState(emptyPolicy);
+    const motion = policy.mode === "motion_transfer";
     const choices = channels.flatMap((channel, index) =>
         channel.protocol === "fal" && channel.strictContracts && channel.enabled && !channel.parameterTranslation
             ? [{ value: index, label: channel.name || `Fal 渠道 ${index + 1}` }]
@@ -62,7 +74,7 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
     const apply = async () => {
         if (!token || index === undefined || !channel || !models.length) return;
         const tiers = [...new Set(policy.officialPricing.resolutions.map(priceResolutionKey).filter(Boolean))];
-        if (!tiers.length) {
+        if (!motion && !tiers.length) {
             message.warning("请填写至少一个官方输出分辨率");
             return;
         }
@@ -71,7 +83,7 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
             message.warning(limitsError);
             return;
         }
-        const reviewed = { ...policy, videoInputMultiplier: policy.videos ? policy.videoInputMultiplier : undefined, officialPricing: { ...policy.officialPricing, resolutions: tiers } };
+        const reviewed = { ...policy, videoInputMultiplier: policy.videos ? policy.videoInputMultiplier : undefined, officialPricing: { ...policy.officialPricing, resolutions: motion ? [] : tiers } };
         const videoPolicies = { ...channel.videoPolicies };
         for (const model of models) videoPolicies[model] = reviewed;
         setLoading(true);
@@ -156,8 +168,43 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                             disabled={loading}
                         />
                     )}
+                    <label className="flex flex-wrap items-center gap-2">
+                        输入模板
+                        <Select
+                            aria-label="视频输入模板"
+                            value={policy.mode ?? "prompt_video"}
+                            options={[{ value: "prompt_video", label: "提示词生成视频" }, { value: "motion_transfer", label: "角色图＋驱动视频" }]}
+                            onChange={(value) => setPolicy(value === "motion_transfer" ? emptyMotionPolicy : emptyPolicy)}
+                            disabled={loading}
+                            className="!min-w-56"
+                        />
+                    </label>
                     <Card size="small" title="官方价格映射与预扣">
                         <Flex vertical gap={10}>
+                            {motion ? <>
+                                <label className="flex flex-wrap items-center gap-2">
+                                    官方价格映射
+                                    <Select aria-label="官方价格映射" value={policy.officialPricing.kind} options={[{ value: "fal_flat_seconds", label: "Fal 统一秒价" }]} onChange={(kind) => setPolicy({ ...policy, officialPricing: { kind, resolutions: [] } })} disabled={loading} className="!min-w-52" />
+                                </label>
+                                <label className="flex flex-wrap items-center gap-2">
+                                    预扣依据
+                                    <Select<NonNullable<AdminVideoModelPolicy["prechargeBasis"]>>
+                                        aria-label="预扣依据"
+                                        value={policy.prechargeBasis}
+                                        options={[{ value: "driver_duration", label: "驱动视频时长" }, { value: "estimated_output_duration", label: "预计成片时长" }]}
+                                        onChange={(prechargeBasis) => setPolicy({ ...policy, prechargeBasis, outputDurationOffsetSeconds: undefined })}
+                                        disabled={loading}
+                                        className="!min-w-52"
+                                    />
+                                </label>
+                                {policy.prechargeBasis === "estimated_output_duration" && (
+                                    <label className="flex flex-wrap items-center gap-2">
+                                        成片与驱动视频时长差（秒）
+                                        <InputNumber aria-label="成片与驱动视频时长差" min={-300} max={300} step={0.1} value={policy.outputDurationOffsetSeconds ?? 0} onChange={(value) => setPolicy({ ...policy, outputDurationOffsetSeconds: value ?? undefined })} disabled={loading} />
+                                    </label>
+                                )}
+                                <Typography.Text type="secondary">按核验后的驱动视频或预计成片时长预扣，最终按完整官方账单乘以售价倍率结算。</Typography.Text>
+                            </> : <>
                             <Typography.Text type="secondary">从 Fal 视频 Token 报价提取已审核档位的预扣秒价，按完整官方账单结算。</Typography.Text>
                             <label className="flex flex-wrap items-center gap-2">
                                 官方输出分辨率
@@ -185,8 +232,45 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                                     </label>
                                 )}
                             </Flex>
+                            </>}
                         </Flex>
                     </Card>
+                    {motion ? (
+                        <div className="grid gap-2 md:grid-cols-2">
+                            {motionSlots.map(({ key, label, formats }) => {
+                                const limit = policy[key] ?? { maxItems: 1 };
+                                const setLimit = (values: AdminVideoMaterialLimit) => {
+                                    const next = { ...limit, ...values, maxItems: 1 };
+                                    if (key === "videos") next.totalSeconds = next.maxSeconds;
+                                    setPolicy({ ...policy, [key]: next });
+                                };
+                                const dimensions = [
+                                    { key: "minSide", label: "最小边长" },
+                                    { key: "maxShortSide", label: "短边上限" },
+                                    { key: "maxLongSide", label: "长边上限" },
+                                ] as const;
+                                return (
+                                    <Card key={key} size="small" title={`${label}（必填 1 份）`}>
+                                        <Flex vertical gap={8}>
+                                            <label className="flex items-center justify-between gap-2">允许格式
+                                                <Select mode="multiple" aria-label={`${label}允许格式`} value={limit.formats ?? []} options={formats.map((format) => ({ value: format, label: format.toUpperCase() }))} onChange={(formats) => setLimit({ formats })} placeholder="按官方规范选择" disabled={loading} className="!min-w-40" />
+                                            </label>
+                                            <label className="flex items-center justify-between gap-2">大小上限（MB）
+                                                <InputNumber aria-label={`${label}大小上限`} min={0.01} max={200} precision={2} value={limit.maxBytes === undefined ? undefined : limit.maxBytes / 1000000} onChange={(value) => setLimit({ maxBytes: value === null ? undefined : Math.round(value * 1000000) })} disabled={loading} />
+                                            </label>
+                                            {dimensions.map(({ key, label: dimensionLabel }) => <label key={key} className="flex items-center justify-between gap-2">{dimensionLabel}（像素）
+                                                <InputNumber aria-label={`${label}${dimensionLabel}`} min={1} max={16384} precision={0} value={limit[key]} onChange={(value) => setLimit({ [key]: value ?? undefined })} disabled={loading} />
+                                            </label>)}
+                                            {key === "videos" && <>
+                                                <label className="flex items-center justify-between gap-2">最短秒数 <InputNumber aria-label="驱动视频最短秒数" min={0} value={limit.minSeconds} onChange={(value) => setLimit({ minSeconds: value ?? undefined })} disabled={loading} /></label>
+                                                <label className="flex items-center justify-between gap-2">最长秒数 <InputNumber aria-label="驱动视频最长秒数" min={0.1} value={limit.maxSeconds} onChange={(value) => setLimit({ maxSeconds: value ?? undefined })} disabled={loading} /></label>
+                                            </>}
+                                        </Flex>
+                                    </Card>
+                                );
+                            })}
+                        </div>
+                    ) : (
                     <div className="grid gap-2 md:grid-cols-3">
                         {materialKinds.map(({ key, label }) => {
                             const limit = policy[key];
@@ -210,6 +294,7 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                             );
                         })}
                     </div>
+                    )}
                 </Flex>
             </Modal>
         </>

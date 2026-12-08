@@ -54,10 +54,11 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, fmt.Errorf("售价倍率必须大于 0 且不超过 1000")
 	}
 	settings = normalizeSettings(settings)
-	if err := validateModelBillingRules(settings.Public.ModelChannel.ModelCosts); err != nil {
+	activePrices := activeMotionVideoPrices(settings.Public.ModelChannel.ModelCosts, settings.Private.Channels)
+	if err := validateModelBillingRules(activePrices); err != nil {
 		return model.Settings{}, err
 	}
-	if err := validateActualVideoModelCosts(settings.Public.ModelChannel.ModelCosts); err != nil {
+	if err := validateActualVideoModelCosts(activePrices); err != nil {
 		return model.Settings{}, err
 	}
 	if err := validateHomepageSetting(settings.Public.Homepage); err != nil {
@@ -1248,7 +1249,7 @@ func publicChannelInfos(channels []model.ModelChannel, availableModels, availabl
 		displays := publishedModelDisplays(channel, models)
 		for _, name := range models {
 			if metadata := PublishedMediaMetadata(channel, name); metadata != nil {
-				modelMetadata[name] = metadata
+				modelMetadata[name] = publicModelDisplayMetadata(metadata)
 			}
 			if display, ok := displays[name]; ok {
 				modelMetadata[name] = mergeModelDisplay(modelMetadata[name], display)

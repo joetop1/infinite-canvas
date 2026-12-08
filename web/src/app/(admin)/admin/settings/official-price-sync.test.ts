@@ -12,6 +12,17 @@ test("markup converts per-second cost without multiplying five-second totals", (
     assert.equal(priceCredits(0.1, 2), 20);
     assert.equal(priceCredits(0.2205, 1.5), 33.08);
 });
+
+test("a flat motion price updates only its default reserve and keeps retained tiers", () => {
+    const model = "fal-ai/bytedance/dreamactor/v2";
+    const legacy = { model: "legacy", resolution: "720p", credits: 16, billingRule: "per_second_by_resolution" as const };
+    const dormant = { model, resolution: "720p", credits: 0 };
+    const motion: OfficialPriceRow = { ...row, model, resolution: "", usd: 0.05, prechargeBasis: "driver_duration", billingMode: "fal_actual", billingRule: "fal_actual" };
+    const next = applyOfficialPrices([legacy, dormant], [motion], 1.5, [priceRowKey(motion)]);
+    assert.deepEqual(next[0], legacy);
+    assert.equal(next.find((rate) => rate.model === model && rate.resolution === "720p")?.credits, 0);
+    assert.deepEqual(next.find((rate) => rate.model === model && !rate.resolution), { model, resolution: "", credits: 7.5, billingMode: "fal_actual", billingRule: "fal_actual", billingMultiplier: 1.5 });
+});
 test("apply only selected supported prices and retain manual or unselected tiers", () => {
     const current = [
         { model: "wan", resolution: "720p", credits: 75 },
