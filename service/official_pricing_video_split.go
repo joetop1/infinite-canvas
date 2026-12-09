@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tigerowo/infinite-canvas/model"
 )
@@ -13,10 +14,14 @@ var falSplitVideoRate = regexp.MustCompile(`^\$(` + videoTokenNumber + `)/sec (?
 var falSplitVideoExample = regexp.MustCompile(
 	`^(?:a \d+-second output with \d+ seconds of reference video costs|(?:editing a|extending a) \d+-second source (?:into a \d+-second output|by \d+ seconds) costs) \$` +
 		videoTokenNumber + ` at ` + videoTokenResolution + `(?:, without additional reference video)?\.` +
-		`(?: limited-time offer: get \d+% off this endpoint until [a-z]+ \d{1,2}, \d{4} at \d{2}:\d{2} utc\.)?$`,
+		`(?: limited-time offer: get (\d+)% off this endpoint until ([a-z]+ \d{1,2}, \d{4} at \d{2}:\d{2} utc)\.)?$`,
 )
 
 func splitVideoPriceProposal(row OfficialPriceRow, policy model.VideoModelPolicy, entry *mediaContractEntry, api falUnitPrice, page falPricePage) []OfficialPriceRow {
+	return splitVideoPriceProposalAt(row, policy, entry, api, page, time.Now())
+}
+
+func splitVideoPriceProposalAt(row OfficialPriceRow, policy model.VideoModelPolicy, entry *mediaContractEntry, api falUnitPrice, page falPricePage, at time.Time) []OfficialPriceRow {
 	manual := func(reason string) []OfficialPriceRow {
 		row.Reason = reason
 		return []OfficialPriceRow{row}
@@ -24,7 +29,7 @@ func splitVideoPriceProposal(row OfficialPriceRow, policy model.VideoModelPolicy
 	if entry.Description.Mode != policy.Mode || !page.ScopedDetails || page.Endpoint != row.Model || api.EndpointID != row.Model ||
 		api.Currency != "USD" || !falPerSecondUnit(api.Unit) || !falPerSecondUnit(page.Unit) ||
 		api.Price == nil || page.Price == nil || !validOfficialPrice(*api.Price) || !validOfficialPrice(*page.Price) ||
-		*api.Price <= 0 || math.Abs(*api.Price-*page.Price) > 0.0000001 {
+		*api.Price <= 0 || *page.Price <= 0 {
 		return manual("未核对到此端点的官方视频秒价，保留原价")
 	}
 	// The page's generic billing unit price does not describe either tier.
@@ -34,8 +39,18 @@ func splitVideoPriceProposal(row OfficialPriceRow, policy model.VideoModelPolicy
 	inputClause, example, hasInput := strings.Cut(rest, ". ")
 	outputList, outputOK := strings.CutPrefix(outputClause, "generated video costs ")
 	inputList, inputOK := strings.CutPrefix(inputClause, "input video is billed at the output resolution at ")
-	if !hasOutput || !hasInput || !outputOK || !inputOK || !falSplitVideoExample.MatchString(example) {
+	match := falSplitVideoExample.FindStringSubmatch(example)
+	if !hasOutput || !hasInput || !outputOK || !inputOK || match == nil {
 		return manual("官方说明未明确匹配输入和输出视频分档秒价，保留原价")
+	}
+	const tolerance = 0.0000001
+	if math.Abs(*api.Price-*page.Price) > tolerance {
+		percent, percentErr := strconv.Atoi(match[1])
+		expires, expiresErr := time.Parse("January 2, 2006 at 15:04 utc", match[2])
+		if percentErr != nil || percent < 1 || percent > 99 || expiresErr != nil || !expires.After(at) ||
+			math.Abs(*api.Price-*page.Price*(1-float64(percent)/100)) > tolerance {
+			return manual("官方接口秒价与常规价或有效限时折扣不一致，保留原价")
+		}
 	}
 	outputRates, inputRates := splitVideoRateTiers(outputList), splitVideoRateTiers(inputList)
 	allowed := map[string]bool{}
