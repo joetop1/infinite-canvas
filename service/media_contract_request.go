@@ -59,7 +59,8 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 	}
 	bindings := entry.Description.Bindings
 	motion := entry.Description.Mode == model.VideoPolicyModeMotionTransfer
-	if motion && (endpoint != "/videos" || len(options) != 0) {
+	split := IsSplitVideoPolicyMode(entry.Description.Mode)
+	if (motion || split) && (endpoint != "/videos" || len(options) != 0) {
 		return nil, fmt.Errorf("请使用视频端点并移除模型名中的参数覆写")
 	}
 	if IsFalChannel(channel) {
@@ -79,6 +80,22 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		out[field.Name] = converted
 		return nil
 	}
+	sourceVideo := ""
+	if split {
+		sourceVideo, _ = body["source_video"].(string)
+		sourceVideo = strings.TrimSpace(sourceVideo)
+		if field := bindings["source_video"]; field.Name != "" {
+			if sourceVideo == "" {
+				return nil, fmt.Errorf("请添加一段原视频")
+			}
+			out[field.Name] = sourceVideo
+		} else if body["source_video"] != nil {
+			return nil, fmt.Errorf("当前模型仅接收参考素材，请移除原视频")
+		}
+		if bindings["resolution"].Default != nil {
+			out[bindings["resolution"].Name] = bindings["resolution"].Default
+		}
+	}
 	if _, ok := bindings["prompt"]; ok {
 		if err := assign("prompt", contractText(body["prompt"])); err != nil {
 			return nil, err
@@ -96,6 +113,9 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		return nil, fmt.Errorf("请添加一张角色图和一段驱动视频，并移除其他素材")
 	}
 	count := len(images) + len(videos) + len(audios)
+	if sourceVideo != "" {
+		count++
+	}
 	if entry.Description.RequiresReference && count == 0 && (strings.Contains(name, "reference-to-video") || contractText(body["first_frame_url"]) == "") || endpoint == "/images/edits" && len(images) == 0 {
 		return nil, fmt.Errorf("此模型需要参考素材，请添加已支持的图片、视频或音频")
 	}
@@ -129,6 +149,9 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 		if value == "" {
 			continue
 		}
+		if split {
+			return nil, fmt.Errorf("当前模板不支持首尾帧，请使用参考素材")
+		}
 		if item.role == "first_frame" && bindings[item.role].Name == "" {
 			if len(images) > 0 {
 				return nil, fmt.Errorf("此模型的首帧与普通参考图片不能同时提交")
@@ -149,6 +172,13 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 			if item.role == "audio" && contractText(value) == "true" && !entry.Description.NativeAudio {
 				return nil, fmt.Errorf("此模型没有已适配的音频生成功能")
 			}
+			continue
+		}
+		if split && item.role == "duration" && strings.EqualFold(contractText(value), "auto") {
+			if entry.Description.AutoOutputSeconds <= 0 {
+				return nil, fmt.Errorf("请选择明确的输出时长")
+			}
+			out[bindings[item.role].Name] = nil
 			continue
 		}
 		if err := assign(item.role, value); err != nil {
@@ -356,7 +386,7 @@ func contractAspectRatio(size string) string {
 }
 
 func mediaRoleLabel(role string) string {
-	labels := map[string]string{"images": "参考图片", "videos": "参考视频", "audios": "参考音频", "first_frame": "首帧", "last_frame": "尾帧", "duration": "时长", "resolution": "清晰度", "ratio": "比例", "size": "尺寸", "prompt": "提示词", "audio": "音频生成", "count": "数量", "quality": "质量"}
+	labels := map[string]string{"images": "参考图片", "videos": "参考视频", "audios": "参考音频", "source_video": "原视频", "first_frame": "首帧", "last_frame": "尾帧", "duration": "时长", "resolution": "清晰度", "ratio": "比例", "size": "尺寸", "prompt": "提示词", "audio": "音频生成", "count": "数量", "quality": "质量"}
 	if label := labels[role]; label != "" {
 		return label
 	}

@@ -1,9 +1,10 @@
-import type { AdminBillingRule, AdminImageBillingRule, AdminImagePricing, AdminModelCost, OfficialPriceRow } from "@/services/api/admin";
+import type { AdminBillingRule, AdminImageBillingRule, AdminImagePricing, AdminModelCost, AdminVideoModelPolicy, OfficialPriceRow } from "@/services/api/admin";
 import { geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { isImagePricingRule } from "@/lib/image-pricing";
 import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 
 export const priceResolutionKey = (value = "") => value.trim().toLowerCase().replace(/p$/, "");
+export const defaultSplitVideoMultiplier = 1.5;
 
 export const billingRuleOptions: Array<{ value: AdminBillingRule | ""; label: string }> = [
     { value: "", label: "沿用现有规则" },
@@ -94,6 +95,46 @@ export function configureImagePricing(costs: AdminModelCost[], model: string, ru
     );
 }
 
+export function splitVideoMultiplier(costs: AdminModelCost[], model: string) {
+    return costs.find((rate) => rate.model === model && rate.inputVideoCreditsPerSecond !== undefined)?.billingMultiplier ?? defaultSplitVideoMultiplier;
+}
+
+export function splitVideoRates(costs: AdminModelCost[], model: string, resolutions: string[]): AdminModelCost[] {
+    const multiplier = splitVideoMultiplier(costs, model);
+    return resolutions.map((resolution) => {
+        const previous = costs.find((rate) => rate.model === model && priceResolutionKey(rate.resolution) === priceResolutionKey(resolution));
+        return {
+            model,
+            resolution: previous?.resolution || resolution,
+            credits: previous?.credits ?? 0,
+            inputVideoCreditsPerSecond: previous?.inputVideoCreditsPerSecond ?? 0,
+            billingRule: "fal_actual",
+            billingMode: "fal_actual",
+            billingMultiplier: multiplier,
+        };
+    });
+}
+
+const positiveVideoRate = (value?: number) => Number.isFinite(value) && Math.round(value! * 100) > 0;
+
+export function splitVideoPricingError(costs: AdminModelCost[], model: string, policy?: AdminVideoModelPolicy) {
+    const rates = costs.filter((rate) => rate.model === model);
+    if (policy?.officialPricing.kind !== "fal_split_seconds") {
+        return rates.some((rate) => (rate.inputVideoCreditsPerSecond ?? 0) !== 0) ? `模型 ${model} 需要使用输入与输出分别预扣的视频模板` : "";
+    }
+    const tiers = new Set(policy.officialPricing.resolutions.map(priceResolutionKey));
+    if (!tiers.size || rates.length !== tiers.size || rates.some((rate) => !tiers.delete(priceResolutionKey(rate.resolution)))) {
+        return `模型 ${model} 需要为每个已配置的分辨率填写一组输入、输出视频秒价`;
+    }
+    if (rates.some((rate) => rate.billingRule !== "fal_actual" || rate.billingMode !== "fal_actual" || !positiveVideoRate(rate.credits) || !positiveVideoRate(rate.inputVideoCreditsPerSecond))) {
+        return `模型 ${model} 的输入和输出视频秒价都必须大于 0，并使用官方实际账单模板`;
+    }
+    if (rates.some((rate) => rate.billingMultiplier !== rates[0].billingMultiplier)) {
+        return `模型 ${model} 的实际账单倍率必须一致`;
+    }
+    return "";
+}
+
 export function imagePricingError(rule: AdminImageBillingRule, pricing?: AdminImagePricing) {
     if (!Array.isArray(pricing?.tiers) || !pricing.tiers.length) return "请配置至少一个像素价格档";
     const maxPixels = new Set<number>();
@@ -124,6 +165,11 @@ export function officialPriceRuleError(costs: AdminModelCost[], row: OfficialPri
     if (isImagePricingRule(rule)) return "此模板使用已配置的图片像素价格，在图片计费配置中更新";
     const unit = row.unit.trim().toLowerCase();
     const seconds = ["second", "seconds", "video_second"].includes(unit);
+    const splitVideo = costs.some((rate) => rate.model === row.model && rate.inputVideoCreditsPerSecond !== undefined);
+    if (row.inputVideoUsdPerSecond !== undefined || splitVideo && row.canApply) {
+        if (splitVideo && rule === "fal_actual" && row.billingRule === rule && row.billingMode === "fal_actual" && seconds && row.resolution && Number.isFinite(row.inputVideoUsdPerSecond) && row.inputVideoUsdPerSecond! > 0 && row.inputImageUsd === undefined && row.inputTokenUsdPerMillion === undefined) return "";
+        return "请输入与输出分开计费的视频档位，并同步匹配的官方秒价";
+    }
     if (row.billingRule === "fal_actual_source_video") {
         if (isSeedAudioVideoTranslation(row.model) && (!rule || rule === row.billingRule) && row.billingMode === "fal_actual" && seconds && !row.resolution && row.inputImageUsd === undefined && row.inputTokenUsdPerMillion === undefined) return "";
         return "官方报价需要选择源视频时长模板并使用统一秒价，保留当前价格";
@@ -200,6 +246,7 @@ export function normalizeModelCosts(items: Partial<AdminModelCost>[]): AdminMode
         ...(item.billingRule ? { billingRule: item.billingRule } : {}),
         ...(item.imagePricing !== undefined ? { imagePricing: item.imagePricing } : {}),
         ...(item.inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, Number(item.inputImageCredits) || 0) } : {}),
+        ...(item.inputVideoCreditsPerSecond !== undefined ? { inputVideoCreditsPerSecond: Math.max(0, Number(item.inputVideoCreditsPerSecond) || 0) } : {}),
         ...(item.billingMode === "fal_actual" ? { billingMode: "fal_actual" as const } : {}),
         ...(item.billingMode === "fal_actual" || item.billingRule ? {
             ...(item.billingMultiplier === undefined ? {} : { billingMultiplier: item.billingMultiplier }),

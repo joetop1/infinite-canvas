@@ -44,6 +44,9 @@ func configuredVideoPriceProposal(channel model.ModelChannel, name string, polic
 	if entry == nil || entry.Description.Status != "ready" || entry.Description.Capability != "video" || entry.Description.Bindings["resolution"].Name == "" {
 		return manual("请先同步此端点的官方视频规范，确认可用分辨率")
 	}
+	if IsSplitVideoPolicyMode(policy.Mode) {
+		return splitVideoPriceProposal(row, policy, entry, api, page)
+	}
 	if !page.ScopedDetails || page.Endpoint != name || api.EndpointID != name || api.Currency != "USD" || api.Price == nil || page.Price == nil {
 		return manual("未找到该端点可核对的官方视频 Token 价格，保留原价")
 	}
@@ -75,15 +78,8 @@ func configuredVideoPriceProposal(channel model.ModelChannel, name string, polic
 var falFlatSecondPricePattern = regexp.MustCompile(`(?i)^(?:your request will cost|you will be charged|priced at|price:)\s*\$([0-9]+(?:\.[0-9]+)?)\s*(?:per second|/\s*sec(?:ond)?)(?: of (?:generated|output|driving|input) video)?\.?$`)
 
 func verifiedFalFlatSecondPrice(name string, api falUnitPrice, page falPricePage) bool {
-	perSecond := func(unit string) bool {
-		switch strings.ToLower(strings.TrimSpace(unit)) {
-		case "second", "seconds", "video_second", "video_seconds":
-			return true
-		}
-		return false
-	}
 	if api.EndpointID != name || page.Endpoint != name || api.Currency != "USD" || api.Price == nil || page.Price == nil ||
-		!perSecond(api.Unit) || !perSecond(page.Unit) || !validOfficialPrice(*api.Price) || !validOfficialPrice(*page.Price) ||
+		!falPerSecondUnit(api.Unit) || !falPerSecondUnit(page.Unit) || !validOfficialPrice(*api.Price) || !validOfficialPrice(*page.Price) ||
 		*api.Price <= 0 || math.Abs(*api.Price-*page.Price) > 0.0000001 {
 		return false
 	}
@@ -100,6 +96,14 @@ func verifiedFalFlatSecondPrice(name string, api falUnitPrice, page falPricePage
 	}
 	price, err := strconv.ParseFloat(match[1], 64)
 	return err == nil && math.Abs(*api.Price-price) <= 0.0000001
+}
+
+func falPerSecondUnit(unit string) bool {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "second", "seconds", "video_second", "video_seconds":
+		return true
+	}
+	return false
 }
 
 func falVideoTokenPriceTiers(videoInputMultiplier float64, api falUnitPrice, page falPricePage) map[string]float64 {

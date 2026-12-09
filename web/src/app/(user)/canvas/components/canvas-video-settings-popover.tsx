@@ -2,6 +2,7 @@
 
 import { isSeedAudioVideoTranslation, seedAudioTranslationLanguages } from "@/lib/seed-audio-video-translation";
 import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+import { configuredVideoContract, configuredVideoLabels, videoNeedsSource } from "@/lib/media-contract";
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -72,6 +73,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, frameOption
 
     const videoTranslation = !config.videoWorkflowRef && isSeedAudioVideoTranslation(config.model || config.videoModel, channelProtocolForConfig(config));
     const motionTransfer = !config.videoWorkflowRef && modelMetadataForConfig(config, model)?.generation_contract?.mode === "motion_transfer";
+    const configured = config.videoWorkflowRef ? undefined : configuredVideoContract(modelMetadataForConfig(config, model));
     const targetLanguage = seedAudioTranslationLanguages.find((item) => item.value === config.videoTargetLanguage)?.label;
 
     return (
@@ -79,7 +81,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, frameOption
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={buttonIcon || <Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">
-                        {motionTransfer ? "角色图＋驱动视频" : videoTranslation ? targetLanguage || "选择目标语言" : <>{config.videoEditing ? "视频编辑 · " : null}{!visualOnly && metadata?.videoReferenceMode ? <>{metadata.videoReferenceMode === "omni" ? "全能参考" : "首尾帧"} · </> : null}{videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)}
+                        {configured ? configuredVideoLabels[configured.mode] : motionTransfer ? "角色图＋驱动视频" : videoTranslation ? targetLanguage || "选择目标语言" : <>{config.videoEditing ? "视频编辑 · " : null}{!visualOnly && metadata?.videoReferenceMode ? <>{metadata.videoReferenceMode === "omni" ? "全能参考" : "首尾帧"} · </> : null}{videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)}
                         {visualOnly ? null : <> · {geminiVideoUsesSourceDuration(config.model || config.videoModel) ? "时长跟随原片" : videoSecondsLabel(config.videoSeconds)}</>}</>}
                     </span>
                 </Button>
@@ -100,6 +102,9 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
     const style = { position: "fixed", zIndex: 1200, width, left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)), ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }), background: theme.toolbar.panel, borderRadius: 18, boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)", padding: 18, overflowY: "auto", color: theme.node.text } as const;
     const model = visualOnly ? config.videoModel || config.model : config.model || config.videoModel;
     const motionTransfer = !config.videoWorkflowRef && modelMetadataForConfig(config, model)?.generation_contract?.mode === "motion_transfer";
+    const configured = config.videoWorkflowRef ? undefined : configuredVideoContract(modelMetadataForConfig(config, model));
+    const videoOptions = configured && videoNeedsSource(configured) ? resourceOptions.filter((item) => item.kind === "video") : [];
+    const sourceId = metadata?.videoSourceNodeId || (videoOptions.length === 1 ? videoOptions[0].nodeId : "");
     const videoTranslation = !config.videoWorkflowRef && isSeedAudioVideoTranslation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const gemini = geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const isAPIMartKlingV3 = isAPIMartKlingV3Config(config, model);
@@ -107,7 +112,7 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
     const kieKlingOmni = kieKlingOmniVariant(config, model);
     const isKlingMotionControl = isAPIMartKlingMotionControlConfig(config, model) || isKIEKlingMotionControlConfig(config, model) || (channelProtocolForConfig({ ...config, model, videoModel: model }) === "tokendance" && modelKey(model) === "kling-3-0");
     const isKlingV3 = isAPIMartKlingV3 || isKIEKlingV3;
-    const frameReferencesEnabled = !motionTransfer && !config.videoEditing && !isKlingV3 && supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model }));
+    const frameReferencesEnabled = !configured && !motionTransfer && !config.videoEditing && !isKlingV3 && supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model }));
     const omniLimits = !visualOnly && onMetadataChange ? omniReferenceLimits(config) : null;
     const referenceMode = metadata?.videoReferenceMode || (firstFrameNodeId || lastFrameNodeId ? "frames" : "omni");
     const optionIds = useMemo(() => new Set(frameOptions.map((item) => item.nodeId)), [frameOptions]);
@@ -118,6 +123,11 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
         <div ref={panelRef} className="canvas-image-settings-popover" style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
             <div className="space-y-4">
                 <div className="text-lg font-semibold">视频设置</div>
+                {!visualOnly && videoNeedsSource(configured) && <CanvasSettingGroup title="原视频" color={theme.node.muted}>
+                    {videoOptions.length ? <select aria-label="选择原视频" className="w-full rounded-md border px-2 py-1.5 text-sm" style={{ color: theme.node.text, background: theme.node.fill, borderColor: theme.node.stroke }} value={sourceId} onChange={(event) => onMetadataChange?.({ videoSourceNodeId: event.target.value || undefined })}>
+                        <option value="">选择一段原视频</option>{videoOptions.map((item) => <option key={item.nodeId} value={item.nodeId}>{item.label}</option>)}
+                    </select> : <div className="text-xs" style={{ color: theme.node.muted }}>先将一段视频连接到此节点。</div>}
+                </CanvasSettingGroup>}
                 {!visualOnly && isKlingMotionControl ? <CharacterOrientationSetting value={config.videoCharacterOrientation} theme={theme} onChange={(value) => onConfigChange("videoCharacterOrientation", value)} /> : null}
                 {!visualOnly && isKlingV3 ? <KlingV3AdvancedSettings config={config} metadata={metadata} resourceOptions={resourceOptions} theme={theme} isKIEKlingV3={isKIEKlingV3} kieKlingOmni={kieKlingOmni} onConfigChange={onConfigChange} onMetadataChange={onMetadataChange} /> : null}
                 {omniLimits ? <CanvasSettingGroup title="生成方式" color={theme.node.muted}>
@@ -135,8 +145,8 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
                         </div>
                     </CanvasSettingGroup>
                 ) : null}
-                {(gemini || videoTranslation || motionTransfer) && (firstFrameNodeId || lastFrameNodeId) ? <Button size="small" onClick={() => onFrameChange?.({ firstFrameNodeId: undefined, lastFrameNodeId: undefined })}>清除不支持的首尾帧</Button> : null}
-                {motionTransfer ? <div className="text-sm" style={{ color: theme.node.muted }}>连接一张角色图和一段驱动视频。</div> : config.videoEditing && !gemini && !videoTranslation ? <>
+                {(configured || gemini || videoTranslation || motionTransfer) && (firstFrameNodeId || lastFrameNodeId) ? <Button size="small" onClick={() => onFrameChange?.({ firstFrameNodeId: undefined, lastFrameNodeId: undefined })}>清除不支持的首尾帧</Button> : null}
+                {motionTransfer ? <div className="text-sm" style={{ color: theme.node.muted }}>连接一张角色图和一段驱动视频。</div> : config.videoEditing && !configured && !gemini && !videoTranslation ? <>
                     <div className="text-sm leading-6" style={{ color: theme.node.muted }}>编辑原视频，时长跟随原片。原片需为 3–15 秒，支持最多 4 张参考图。输出为 {config.model.includes("/pro/") ? "1080p" : "720p"}；不支持首尾帧或参考音频。</div>
                     <div className="flex items-center justify-between text-sm"><span>保留原视频声音</span><Switch checked={metadata?.videoKeepAudio !== false} onChange={(value) => onMetadataChange?.({ videoKeepAudio: value })} /></div>
                 </> : <VideoSettingsPanel config={config} modelName={visualOnly ? config.videoModel || config.model : undefined} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} showTitle={false} className="space-y-4" hideNegativePrompt={isKlingV3} visualOnly={visualOnly} />}

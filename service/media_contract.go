@@ -355,6 +355,14 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 	requiredNames := contractRequired(entry.Schema, 0)
 	policy, hasPolicy := configuredVideoPolicy(channel, name)
 	motion := hasPolicy && policy.Mode == model.VideoPolicyModeMotionTransfer
+	if hasPolicy && IsSplitVideoPolicyMode(policy.Mode) {
+		if !verifiedFalContractOutput(document, path, "video", "object") {
+			return fail("官方规范须提供可确认的视频输出")
+		}
+		if err := bindSplitVideoPolicyInput(entry, policy, requiredNames); err != nil {
+			return fail(err.Error())
+		}
+	}
 	seedTranslation := IsFalChannel(channel) && IsSeedAudioVideoTranslation(path)
 	if seedTranslation {
 		language := contractTypeSchema(entry.Properties["target_language"], "string", 0)
@@ -406,7 +414,8 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 		return fail("必填参数 " + required + " 尚未适配，禁止直接生成")
 	}
 	entry.Description.RequiresReference = imageInput || imageUpscale || seedTranslation || mode != "" || strings.Contains(path, "reference-to-video") || strings.HasSuffix(path, "/image-to-video") || strings.HasSuffix(path, "/edit")
-	if entry.Description.RequiresReference && entry.Description.Bindings["images"].Name == "" && entry.Description.Bindings["videos"].Name == "" && entry.Description.Bindings["audios"].Name == "" {
+	if entry.Description.RequiresReference && entry.Description.Bindings["images"].Name == "" && entry.Description.Bindings["videos"].Name == "" &&
+		entry.Description.Bindings["audios"].Name == "" && entry.Description.Bindings["source_video"].Name == "" {
 		return fail("参考素材需要结构化输入或专属映射，尚未适配")
 	}
 	if strings.HasSuffix(path, "/image-to-video") {

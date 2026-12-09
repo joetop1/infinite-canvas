@@ -1,7 +1,7 @@
 import { openRouterOmniReferences } from "@/lib/openrouter-catalog";
 import { ARK_SEEDANCE_REFERENCE_LIMITS, SEEDANCE_REFERENCE_LIMITS, seedanceVideoReferenceError } from "@/lib/seedance-video";
 import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
-import type { VideoReferenceInput } from "@/services/api/video";
+import type { NormalizedVideoReferenceInput } from "@/services/api/video";
 
 // Only enable modes for adapters that transmit all three reference media types.
 export function omniReferenceLimits(config: AiConfig) {
@@ -13,7 +13,7 @@ export function omniReferenceLimits(config: AiConfig) {
     return protocol === "ark" && /seedance-2-5/i.test(model) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
 }
 
-export function selectVideoReferenceMode(config: AiConfig, input: Required<VideoReferenceInput>, validate = true): Required<VideoReferenceInput> {
+export function selectVideoReferenceMode(config: AiConfig, input: NormalizedVideoReferenceInput, validate = true): NormalizedVideoReferenceInput {
     const limits = omniReferenceLimits(config);
     if (!limits) return input;
     const mode = config.videoReferenceMode || (input.firstFrame || input.lastFrame ? "frames" : "omni");

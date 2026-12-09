@@ -77,6 +77,9 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 	if err := validateVideoChannelPolicies(settings.Private.Channels); err != nil {
 		return model.Settings{}, err
 	}
+	if err := validateSplitVideoModelCosts(activePrices, settings.Private.Channels); err != nil {
+		return model.Settings{}, err
+	}
 	if err := validateImageUpscalePolicies(settings.Private.Channels, normalizePrivateSetting(saved.Private).Channels, activePrices); err != nil {
 		return model.Settings{}, err
 	}
@@ -267,6 +270,7 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 			setting.ModelChannel.ModelCosts[i].InputImageCredits = 0
 		}
 		setting.ModelChannel.ModelCosts[i].InputImageCredits = normalizeCredits(setting.ModelChannel.ModelCosts[i].InputImageCredits)
+		setting.ModelChannel.ModelCosts[i].InputVideoCreditsPerSecond = normalizeCredits(setting.ModelChannel.ModelCosts[i].InputVideoCreditsPerSecond)
 		if setting.ModelChannel.ModelCosts[i].InputTokenCreditsPerMillion < 0 {
 			setting.ModelChannel.ModelCosts[i].InputTokenCreditsPerMillion = 0
 		}

@@ -1,7 +1,7 @@
 import { geminiVideoLabels, geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 import { supportsVideoEditing } from "@/lib/video-editing";
-import { mediaContractError, mediaContractReferences } from "@/lib/media-contract";
+import { configuredVideoContract, configuredVideoLabels, mediaContractError, mediaContractReferences, videoNeedsSource } from "@/lib/media-contract";
 import { openRouterOmniReferences, type ProviderModelMetadata } from "@/lib/openrouter-catalog";
 import { isFalTextToVideoModel, modelKey, supportsVideoFrameReferences, videoModelSummary } from "@/lib/video-model-capabilities";
 
@@ -61,6 +61,8 @@ function videoReferenceSupport(id: string, protocol: string, metadata?: Provider
 export function videoModelPickerTags(id: string, protocol: string, metadata?: ProviderModelMetadata) {
     const contract = metadata?.generation_contract;
     if (contract && contract.status !== "ready") return [contract.status === "syncing" ? "规范同步中" : "待适配", contract.reason || "暂不可生成"];
+    const configured = configuredVideoContract(metadata);
+    if (configured) return [configuredVideoLabels[configured.mode], configured.bindings?.resolution?.values?.join(" / ") || "", configured.mode === "edit_video" ? "时长跟随原片" : videoNeedsSource(configured) ? "需要原视频" : ""].filter(Boolean);
     if (contract?.mode === "motion_transfer") {
         const maxSeconds = contract.mediaLimits?.videos?.maxSeconds;
         return maxSeconds ? ["角色图＋驱动视频", `驱动视频最多 ${maxSeconds} 秒`] : ["角色图＋驱动视频"];

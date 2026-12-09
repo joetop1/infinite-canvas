@@ -200,6 +200,9 @@ func videoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name
 		if channel.VideoPolicies[path].Mode == model.VideoPolicyModeMotionTransfer {
 			return VideoBillingQuote{}, safeMessageError{message: "动作迁移须核验实际驱动视频后计算预扣"}
 		}
+		if IsSplitVideoPolicyMode(channel.VideoPolicies[path].Mode) {
+			return VideoBillingQuote{}, safeMessageError{message: "须核验实际输入视频时长后计算预扣"}
+		}
 		if rule != model.BillingRuleFalActual {
 			return VideoBillingQuote{}, safeMessageError{message: "请先同步并保存该模型的官方账单计费价格"}
 		}

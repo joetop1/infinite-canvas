@@ -3,8 +3,10 @@
 import { useState } from "react";
 import { App, Button, Card, Checkbox, Flex, Form, InputNumber, Modal, Select, Typography } from "antd";
 import { useUserStore } from "@/stores/use-user-store";
-import { syncChannelContracts, type AdminModelChannel, type AdminSettings, type AdminVideoMaterialLimit, type AdminVideoModelPolicy } from "@/services/api/admin";
+import { syncChannelContracts, type AdminModelChannel, type AdminModelCost, type AdminSettings, type AdminVideoMaterialLimit, type AdminVideoModelPolicy } from "@/services/api/admin";
+import { replaceSavedModelPrices } from "../model-settings-values";
 import { priceResolutionKey, priceResolutionLabel } from "../official-price-sync";
+import { splitVideoRates } from "../pricing-rules";
 
 const mebibyte = 1024 * 1024;
 const materialKinds = [
@@ -21,13 +23,39 @@ const emptyMotionPolicy: AdminVideoModelPolicy = {
     images: { maxItems: 1 },
     videos: { maxItems: 1 },
 };
+const inputTemplates = [
+    { value: "prompt_video", label: "提示词生成视频" },
+    { value: "motion_transfer", label: "角色图＋驱动视频" },
+    { value: "reference_video", label: "参考生视频 · 分开预扣" },
+    { value: "edit_video", label: "视频编辑 · 分开预扣" },
+    { value: "extend_video", label: "视频延长 · 分开预扣" },
+] as const;
+type InputTemplate = typeof inputTemplates[number]["value"];
+const sourceKind = { key: "sourceVideo", label: "源视频" } as const;
+
+function templatePolicy(mode: InputTemplate): AdminVideoModelPolicy {
+    if (mode === "prompt_video") return emptyPolicy;
+    if (mode === "motion_transfer") return emptyMotionPolicy;
+    const video = { minSeconds: 2, maxSeconds: 45, totalSeconds: 45, maxBytes: 100_000_000, minFps: 24, maxFps: 60 };
+    return {
+        mode,
+        officialPricing: { kind: "fal_split_seconds", resolutions: ["480", "720", "1080"] },
+        videoTotalSeconds: 45,
+        ...(mode === "reference_video" ? {} : { sourceVideo: { ...video, maxItems: 1 } }),
+        videos: { ...video, maxItems: mode === "reference_video" ? 10 : 9 },
+        ...(mode === "extend_video" ? {} : {
+            images: { maxItems: 50, maxBytes: 10_000_000 },
+            audios: { maxItems: 10, maxBytes: 15_000_000, minSeconds: 2, maxSeconds: 45, totalSeconds: 45, formats: ["wav", "mp3"] },
+        }),
+    };
+}
 const motionSlots = [
     { key: "images", label: "角色图", formats: ["jpeg", "png", "webp"] },
     { key: "videos", label: "驱动视频", formats: ["mp4", "mov", "webm"] },
 ] as const;
 
 function materialError(policy: AdminVideoModelPolicy) {
-    for (const { key, label } of materialKinds) {
+    for (const { key, label } of [...materialKinds, sourceKind]) {
         const limit = policy[key];
         if (!limit) continue;
         if (!limit.maxItems || !limit.maxBytes) return `请填写${label}的份数及文件大小上限`;
@@ -35,10 +63,11 @@ function materialError(policy: AdminVideoModelPolicy) {
             return `请检查${label}的单段和累计时长`;
         }
     }
+    if (policy.officialPricing.kind === "fal_split_seconds" && !policy.videoTotalSeconds) return "请填写输入视频总秒数上限";
     return "";
 }
 
-export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (channels: AdminModelChannel[]) => void; privateJsonMode: boolean }) {
+export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (channels: AdminModelChannel[], costs?: AdminModelCost[]) => void; privateJsonMode: boolean }) {
     const form = Form.useFormInstance<AdminSettings>();
     const token = useUserStore((state) => state.token);
     const { message } = App.useApp();
@@ -49,6 +78,10 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
     const [models, setModels] = useState<string[]>([]);
     const [policy, setPolicy] = useState(emptyPolicy);
     const motion = policy.mode === "motion_transfer";
+    const split = policy.officialPricing.kind === "fal_split_seconds";
+    const materials = split && policy.mode !== "reference_video"
+        ? [sourceKind, ...materialKinds.filter(({ key }) => policy.mode !== "extend_video" || key === "videos")]
+        : materialKinds;
     const choices = channels.flatMap((channel, index) =>
         channel.protocol === "fal" && channel.strictContracts && channel.enabled && !channel.parameterTranslation
             ? [{ value: index, label: channel.name || `Fal 渠道 ${index + 1}` }]
@@ -100,7 +133,19 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                 modelMetadata: { ...channel.modelMetadata, ...catalog.modelMetadata },
                 videoPolicies,
             };
-            onApply(next);
+            const changedSplit = models.filter((name) => split || channel.videoPolicies?.[name]?.officialPricing.kind === "fal_split_seconds");
+            const costs: AdminModelCost[] = form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [];
+            const nextCosts = changedSplit.reduce((current, name) => {
+                if (split) return replaceSavedModelPrices(current, name, splitVideoRates(current, name, tiers));
+                if (next.some((item) => item.videoPolicies?.[name]?.officialPricing.kind === "fal_split_seconds")) return current;
+                return current.map((rate) => {
+                    if (rate.model !== name) return rate;
+                    const updated = { ...rate };
+                    delete updated.inputVideoCreditsPerSecond;
+                    return updated;
+                });
+            }, costs);
+            onApply(next, changedSplit.length ? nextCosts : undefined);
             setOpen(false);
             message.success("规则已应用到表单。可继续同步官方价格，再保存设置。");
         } catch (error) {
@@ -170,11 +215,11 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                     )}
                     <label className="flex flex-wrap items-center gap-2">
                         输入模板
-                        <Select
+                        <Select<InputTemplate>
                             aria-label="视频输入模板"
                             value={policy.mode ?? "prompt_video"}
-                            options={[{ value: "prompt_video", label: "提示词生成视频" }, { value: "motion_transfer", label: "角色图＋驱动视频" }]}
-                            onChange={(value) => setPolicy(value === "motion_transfer" ? emptyMotionPolicy : emptyPolicy)}
+                            options={[...inputTemplates]}
+                            onChange={(value) => setPolicy(templatePolicy(value))}
                             disabled={loading}
                             className="!min-w-56"
                         />
@@ -205,7 +250,7 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                                 )}
                                 <Typography.Text type="secondary">按核验后的驱动视频或预计成片时长预扣，最终按完整官方账单乘以售价倍率结算。</Typography.Text>
                             </> : <>
-                            <Typography.Text type="secondary">从 Fal 视频 Token 报价提取已审核档位的预扣秒价，按完整官方账单结算。</Typography.Text>
+                            <Typography.Text type="secondary">{split ? "分别按输入视频与输出视频时长预扣，最终按 Fal 实际账单乘以独立倍率结算。新配置默认 1.5 倍。" : "从 Fal 视频 Token 报价提取已审核档位的预扣秒价，按完整官方账单结算。"}</Typography.Text>
                             <label className="flex flex-wrap items-center gap-2">
                                 官方输出分辨率
                                 <Select
@@ -221,11 +266,16 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                                 />
                             </label>
                             <Flex gap={16} wrap>
-                                <label className="flex items-center gap-2">
+                                {policy.mode !== "edit_video" && <label className="flex items-center gap-2">
                                     自动时长预扣秒数
                                     <InputNumber aria-label="自动时长预扣秒数" min={1} max={300} value={policy.autoOutputSeconds} onChange={(value) => setPolicy({ ...policy, autoOutputSeconds: value ?? undefined })} placeholder="留空要求指定时长" disabled={loading} className="!w-40" />
-                                </label>
-                                {policy.videos && (
+                                </label>}
+                                {policy.mode === "edit_video" && <Typography.Text type="secondary">编辑成片按源视频时长预扣输出费用。</Typography.Text>}
+                                {split && <label className="flex items-center gap-2">
+                                    输入视频总秒数上限
+                                    <InputNumber aria-label="输入视频总秒数上限" min={1} value={policy.videoTotalSeconds} onChange={(value) => setPolicy({ ...policy, videoTotalSeconds: value ?? undefined })} disabled={loading} />
+                                </label>}
+                                {!split && policy.videos && (
                                     <label className="flex items-center gap-2">
                                         有参考视频时的预扣系数
                                         <InputNumber aria-label="有参考视频时的预扣系数" min={0.0001} precision={4} value={policy.videoInputMultiplier} onChange={(value) => setPolicy({ ...policy, videoInputMultiplier: value ?? undefined })} placeholder="例如 0.614" disabled={loading} />
@@ -272,22 +322,29 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
                         </div>
                     ) : (
                     <div className="grid gap-2 md:grid-cols-3">
-                        {materialKinds.map(({ key, label }) => {
+                        {materials.map(({ key, label }) => {
                             const limit = policy[key];
                             const setLimit = (next: AdminVideoMaterialLimit | undefined) => setPolicy({ ...policy, [key]: next });
                             return (
-                                <Card key={key} size="small" title={<Checkbox checked={Boolean(limit)} onChange={(event) => setLimit(event.target.checked ? {} : undefined)} disabled={loading}>限制{label}</Checkbox>}>
+                                <Card key={key} size="small" title={split ? key === "sourceVideo" ? "源视频（必填 1 段）" : label : <Checkbox checked={Boolean(limit)} onChange={(event) => setLimit(event.target.checked ? {} : undefined)} disabled={loading}>限制{label}</Checkbox>}>
                                     {limit ? (
                                         <Flex vertical gap={8}>
-                                            <label className="flex items-center justify-between gap-2">最多份数 <InputNumber aria-label={`${label}最多份数`} min={1} max={20} precision={0} value={limit.maxItems} onChange={(value) => setLimit({ ...limit, maxItems: value ?? undefined })} disabled={loading} /></label>
-                                            <label className="flex items-center justify-between gap-2">单份上限 MiB <InputNumber aria-label={`${label}单份大小上限`} min={0.01} max={200} precision={2} value={limit.maxBytes === undefined ? undefined : limit.maxBytes / mebibyte} onChange={(value) => setLimit({ ...limit, maxBytes: value === null ? undefined : Math.round(value * mebibyte) })} disabled={loading} /></label>
+                                            {key !== "sourceVideo" && <label className="flex items-center justify-between gap-2">最多份数 <InputNumber aria-label={`${label}最多份数`} min={1} max={split && key === "images" ? 50 : 20} precision={0} value={limit.maxItems} onChange={(value) => setLimit({ ...limit, maxItems: value ?? undefined })} disabled={loading} /></label>}
+                                            <label className="flex items-center justify-between gap-2">单份上限 {split ? "MB" : "MiB"} <InputNumber aria-label={`${label}单份大小上限`} min={0.01} max={200} precision={2} value={limit.maxBytes === undefined ? undefined : limit.maxBytes / (split ? 1_000_000 : mebibyte)} onChange={(value) => setLimit({ ...limit, maxBytes: value === null ? undefined : Math.round(value * (split ? 1_000_000 : mebibyte)) })} disabled={loading} /></label>
                                             {key !== "images" && (
                                                 <>
                                                     <label className="flex items-center justify-between gap-2">最短秒数 <InputNumber aria-label={`${label}最短秒数`} min={0} value={limit.minSeconds} onChange={(value) => setLimit({ ...limit, minSeconds: value ?? undefined })} disabled={loading} /></label>
-                                                    <label className="flex items-center justify-between gap-2">最长秒数 <InputNumber aria-label={`${label}最长秒数`} min={0.1} value={limit.maxSeconds} onChange={(value) => setLimit({ ...limit, maxSeconds: value ?? undefined })} disabled={loading} /></label>
-                                                    <label className="flex items-center justify-between gap-2">总秒数上限 <InputNumber aria-label={`${label}总秒数上限`} min={0.1} value={limit.totalSeconds} onChange={(value) => setLimit({ ...limit, totalSeconds: value ?? undefined })} disabled={loading} /></label>
+                                                    <label className="flex items-center justify-between gap-2">最长秒数 <InputNumber aria-label={`${label}最长秒数`} min={0.1} value={limit.maxSeconds} onChange={(value) => setLimit({ ...limit, maxSeconds: value ?? undefined, ...(key === "sourceVideo" ? { totalSeconds: value ?? undefined } : {}) })} disabled={loading} /></label>
+                                                    {key !== "sourceVideo" && <label className="flex items-center justify-between gap-2">总秒数上限 <InputNumber aria-label={`${label}总秒数上限`} min={0.1} value={limit.totalSeconds} onChange={(value) => setLimit({ ...limit, totalSeconds: value ?? undefined })} disabled={loading} /></label>}
                                                 </>
                                             )}
+                                            {split && (key === "videos" || key === "sourceVideo") && <Flex gap={8} align="center">
+                                                <span>帧率范围</span>
+                                                <InputNumber aria-label={`${label}最低帧率`} min={1} max={240} value={limit.minFps} onChange={(value) => setLimit({ ...limit, minFps: value ?? undefined })} disabled={loading} className="!w-16" />
+                                                <span>–</span>
+                                                <InputNumber aria-label={`${label}最高帧率`} min={1} max={240} value={limit.maxFps} onChange={(value) => setLimit({ ...limit, maxFps: value ?? undefined })} disabled={loading} className="!w-16" />
+                                                <span>fps</span>
+                                            </Flex>}
                                         </Flex>
                                     ) : <Typography.Text type="secondary">未配置额外限制</Typography.Text>}
                                 </Card>

@@ -111,6 +111,9 @@ export type CanvasNodeMetadata = {
     videoDraftTaskId?: string;
     videoTaskVideoId?: string;
     videoEditing?: boolean;
+    videoSourceNodeId?: string;
+    videoSourceReference?: import("@/types/media").ReferenceVideo;
+    configuredVideoInputNodeId?: string;
     videoKeepAudio?: boolean;
     videoTargetLanguage?: string;
     videoReferenceMode?: "omni" | "frames";

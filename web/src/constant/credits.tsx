@@ -73,6 +73,7 @@ type CreditEstimateOptions = {
     requestCount?: string | number;
     seconds?: string | number;
     sourceVideoSeconds?: number;
+    inputVideoDurationsMs?: Array<number | undefined>;
     videoPolicy?: Pick<MediaContract, "autoOutputSeconds" | "videoInputMultiplier" | "mediaLimits" | "mode" | "prechargeBasis" | "outputDurationOffsetSeconds">;
     inputVideoCount?: number;
     inputImageCount?: number;
@@ -100,6 +101,17 @@ export function requestCreditCost(options: CreditEstimateOptions) {
             return rounded > 0 && Number.isFinite(rounded) ? rounded : null;
         };
         if (rule === "fal_actual_image") return round(rate.credits);
+        const configuredMode = options.videoPolicy?.mode;
+        if (rule === "fal_actual" && (configuredMode === "reference_video" || configuredMode === "edit_video" || configuredMode === "extend_video")) {
+            const inputs = options.inputVideoDurationsMs;
+            const inputRate = rate.inputVideoCreditsPerSecond;
+            const source = options.sourceVideoSeconds;
+            if (!inputs || !Number.isFinite(inputRate) || inputRate! <= 0 || inputs.some((value) => !Number.isFinite(value) || value! <= 0) || (configuredMode !== "reference_video" && (!Number.isFinite(source) || source! <= 0))) return null;
+            const output = configuredMode === "edit_video" ? options.sourceVideoSeconds : options.seconds === "auto" || seconds === -1 ? options.videoPolicy?.autoOutputSeconds : seconds;
+            if (!Number.isFinite(output) || output! <= 0) return null;
+            const inputSeconds = inputs.reduce<number>((sum, duration) => sum + (duration || 0) / 1000, 0);
+            return round(rate.credits * output! + inputRate! * inputSeconds);
+        }
         if (rule === "per_request" || rule === "per_image") {
             if (options.imageUpscaleMaxInputs !== undefined) {
                 const inputCount = Number(options.count);

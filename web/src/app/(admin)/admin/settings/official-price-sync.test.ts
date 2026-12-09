@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyOfficialPrices, currentModelPrice, hasModelPriceResolution, priceCredits, priceResolutionLabel, priceRowKey, reviewedVideoPriceOptions } from "./official-price-sync";
+import { normalizeModelCosts, splitVideoPricingError, splitVideoRates } from "./pricing-rules";
 import type { MediaContract } from "@/lib/openrouter-catalog";
-import type { OfficialPriceRow } from "@/services/api/admin";
+import type { AdminVideoModelPolicy, OfficialPriceRow } from "@/services/api/admin";
 const row: OfficialPriceRow = { model: "wan", resolution: "720", usd: 0.1, unit: "seconds", canApply: true, source: "https://fal.ai/models/wan" };
 
 test("markup converts per-second cost without multiplying five-second totals", () => {
@@ -183,4 +184,32 @@ test("reviewed draft policy supplies only mapped resolutions when the published 
     };
     const published = { ...channel, modelMetadata: { [model]: { generation_contract: videoContract([], "unadapted") } } };
     assert.deepEqual(reviewedVideoPriceOptions([channel], [published]).get(model)?.map((option) => option.value), ["480", "720"]);
+});
+
+test("split video quotes retain separate rates and a per-model multiplier through settings serialization", () => {
+    const legacy = { model: "previous/video", resolution: "720p", credits: 25, billingMode: "fal_actual" as const, billingMultiplier: 2 };
+    const resolutions = ["480p", "720p", "1080p"];
+    const modes = [["reference-to-video", "reference_video"], ["edit-video", "edit_video"], ["extend-video", "extend_video"]] as const;
+    for (const [endpoint, mode] of modes) {
+        const model = `alibaba/happy-wan/prime/${endpoint}`;
+        const policy: AdminVideoModelPolicy = { mode, officialPricing: { kind: "fal_split_seconds", resolutions } };
+        const draft = [legacy, ...splitVideoRates([legacy], model, resolutions)];
+        const quotes = resolutions.map((resolution, index): OfficialPriceRow => ({
+            ...row, model, resolution,
+            usd: [0.068, 0.14, 0.28][index], inputVideoUsdPerSecond: [0.0408, 0.084, 0.168][index],
+            billingRule: "fal_actual", billingMode: "fal_actual",
+        }));
+        assert.match(splitVideoPricingError(draft, model, policy), /都必须大于 0/);
+        const partial = applyOfficialPrices(draft, quotes, 2, [priceRowKey(quotes[0])]);
+        assert.equal(partial.filter((rate) => rate.model === model).length, 3);
+        assert.match(splitVideoPricingError(partial, model, policy), /都必须大于 0/);
+        const saved = applyOfficialPrices(draft, quotes, 2, quotes.map(priceRowKey));
+        const refreshed = normalizeModelCosts(JSON.parse(JSON.stringify(saved)));
+        assert.deepEqual(refreshed[0], legacy);
+        assert.deepEqual(refreshed.slice(1).map((rate) => [rate.credits, rate.inputVideoCreditsPerSecond, rate.billingMultiplier]), [[10.2, 6.12, 1.5], [21, 12.6, 1.5], [42, 25.2, 1.5]]);
+        assert.equal(splitVideoPricingError(refreshed, model, policy), "");
+        assert.match(splitVideoPricingError(refreshed, model), /需要使用输入与输出分别预扣/);
+        assert.deepEqual(splitVideoRates(refreshed, model, resolutions), refreshed.slice(1));
+        assert.throws(() => applyOfficialPrices(draft, [{ ...quotes[0], inputVideoUsdPerSecond: undefined }], 2, [priceRowKey(quotes[0])]), /输入与输出分开计费/);
+    }
 });

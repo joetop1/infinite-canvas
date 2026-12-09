@@ -111,6 +111,13 @@ func validateImageInputPolicies(channels, saved []model.ModelChannel) error {
 }
 
 func verifiedImageContractOutput(document map[string]any, path, mode string) bool {
+	if mode == model.MediaContractModeDensePerception {
+		return verifiedFalContractOutput(document, path, "image", "object")
+	}
+	return verifiedFalContractOutput(document, path, "images", "array")
+}
+
+func verifiedFalContractOutput(document map[string]any, path, field, kind string) bool {
 	resultPath := "/" + path + "/requests/{request_id}"
 	ref, _ := contractMapPath(document, "paths", resultPath, "get", "responses", "200", "content", "application/json", "schema", "$ref").(string)
 	if !strings.HasPrefix(ref, "#/components/schemas/") {
@@ -122,7 +129,7 @@ func verifiedImageContractOutput(document map[string]any, path, mode string) boo
 	if err != nil {
 		return false
 	}
-	const resource = "https://canvas.invalid/image-output.json"
+	const resource = "https://canvas.invalid/media-output.json"
 	compiler := jsonschema.NewCompiler()
 	compiler.LoadURL = func(string) (io.ReadCloser, error) { return nil, errors.New("模型规范不允许读取外部引用") }
 	if err := compiler.AddResource(resource, bytes.NewReader(data)); err != nil {
@@ -131,10 +138,6 @@ func verifiedImageContractOutput(document map[string]any, path, mode string) boo
 	output, err := compiler.Compile(resource)
 	if err != nil {
 		return false
-	}
-	field, kind := "images", "array"
-	if mode == model.MediaContractModeDensePerception {
-		field, kind = "image", "object"
 	}
 	if !slices.Contains(contractRequired(output, 0), field) {
 		return false

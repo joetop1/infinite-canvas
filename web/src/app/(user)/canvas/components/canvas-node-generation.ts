@@ -2,6 +2,7 @@ import type { ChatCompletionMessage } from "@/services/api/image";
 import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
+import { splitVideoSource, type ConfiguredVideoContract } from "@/lib/media-contract";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
@@ -34,6 +35,10 @@ export type NodeGenerationInput = {
     audio?: ReferenceAudio;
 };
 
+export function configuredCanvasVideoInput(contract: ConfiguredVideoContract, context: NodeGenerationContext, sourceId?: string) {
+    return { references: context.referenceImages, ...splitVideoSource(contract, context.referenceVideos, sourceId), audioReferences: context.referenceAudios, firstFrame: context.firstFrame, lastFrame: context.lastFrame };
+}
+
 export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, motionTransfer = false, allImageMedia = false): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
@@ -43,6 +48,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const nativeMedia = allImageMedia ? {
         referenceImages: inputs.flatMap(({ image }) => image ? [image] : []),
         referenceVideos: inputs.flatMap(({ video }) => video ? [video] : []),
+        referenceAudios: inputs.flatMap(({ audio }) => audio ? [audio] : []),
     } : {};
     if (!motionTransfer && !videoTranslation && sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         const useReferenceOrder = connections.some((connection) => connection.toNodeId === nodeId && connection.referenceOrder !== undefined);

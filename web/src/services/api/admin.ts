@@ -189,10 +189,12 @@ export type AdminVideoMaterialLimit = {
     minSide?: number;
     maxShortSide?: number;
     maxLongSide?: number;
+    minFps?: number;
+    maxFps?: number;
 };
 
 export type AdminVideoModelPolicy = {
-    mode?: "motion_transfer";
+    mode?: "motion_transfer" | "reference_video" | "edit_video" | "extend_video";
     prechargeBasis?: "driver_duration" | "estimated_output_duration";
     outputDurationOffsetSeconds?: number;
     autoOutputSeconds?: number;
@@ -200,7 +202,9 @@ export type AdminVideoModelPolicy = {
     images?: AdminVideoMaterialLimit;
     videos?: AdminVideoMaterialLimit;
     audios?: AdminVideoMaterialLimit;
-    officialPricing: { kind: "fal_video_token" | "fal_flat_seconds"; resolutions: string[] };
+    sourceVideo?: AdminVideoMaterialLimit;
+    videoTotalSeconds?: number;
+    officialPricing: { kind: "fal_video_token" | "fal_flat_seconds" | "fal_split_seconds"; resolutions: string[] };
 };
 
 export type AdminImageUpscalePolicy = {
@@ -283,6 +287,7 @@ export type AdminModelCost = {
     resolution?: string;
     credits: number;
     inputImageCredits?: number;
+    inputVideoCreditsPerSecond?: number;
     billingRule?: AdminBillingRule;
     billingMode?: "fal_actual";
     billingMultiplier?: number;
@@ -470,7 +475,7 @@ export async function measureAdminStorageProvider(token: string, payload: { inde
     return apiPost<StorageCapacityResult>("/api/admin/storage/measure", payload, token);
 }
 
-export type OfficialPriceRow = { model: string; resolution: string; usd?: number; inputImageUsd?: number; billingMode?: "fal_actual"; billingRule?: "fal_actual" | "fal_actual_source_video"; prechargeBasis?: AdminVideoModelPolicy["prechargeBasis"]; inputTokenUsdPerMillion?: number; unit: string; canApply: boolean; reason?: string; details?: string; source: string };
+export type OfficialPriceRow = { model: string; resolution: string; usd?: number; inputImageUsd?: number; inputVideoUsdPerSecond?: number; billingMode?: "fal_actual"; billingRule?: "fal_actual" | "fal_actual_source_video"; prechargeBasis?: AdminVideoModelPolicy["prechargeBasis"]; inputTokenUsdPerMillion?: number; unit: string; canApply: boolean; reason?: string; details?: string; source: string };
 export async function fetchChannelPrices(token: string, payload: AdminChannelActionRequest) {
     return apiPost<OfficialPriceRow[]>("/api/admin/settings/channel-prices", payload, token);
 }

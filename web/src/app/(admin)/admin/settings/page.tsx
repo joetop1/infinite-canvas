@@ -10,7 +10,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
-import { activePriceRow, modelPricingError, normalizeModelCosts } from "./pricing-rules";
+import { activePriceRow, modelPricingError, normalizeModelCosts, splitVideoPricingError } from "./pricing-rules";
 import { ModelSettingsDrawer } from "./components/model-settings-drawer";
 import { buildModelSettingsRows, ModelSettingsList, type ModelSettingsRow } from "./components/model-settings-list";
 import { appliesInputPolicy, replaceSavedModelPrices, withModelInputPolicies, withPublishedModel, withSavedModelChannel, type ModelSettingsEdit } from "./model-settings-values";
@@ -643,9 +643,13 @@ export default function AdminSettingsPage() {
                                         key: "pricing", label: "算力点定价", forceRender: true,
                                         children: (
                                             <div>
-                                                <ModelSettingsList rows={modelRows} pricingOnly onConfigure={openModel} disabled={isLoading || isSaving} tools={<><VideoPolicySettings privateJsonMode={editorMode.private === "json"} onApply={(next) => {
+                                                <ModelSettingsList rows={modelRows} pricingOnly onConfigure={openModel} disabled={isLoading || isSaving} tools={<><VideoPolicySettings privateJsonMode={editorMode.private === "json"} onApply={(next, costs) => {
                                                     form.setFieldValue(["private", "channels"], next);
                                                     setChannels(next);
+                                                    if (costs) {
+                                                        form.setFieldValue(["public", "modelChannel", "modelCosts"], costs);
+                                                        setModelCosts(costs);
+                                                    }
                                                 }} />
                                                 <OfficialPriceSync onApply={(next, multiplier) => {
                                                     setModelCosts(next);
@@ -1566,6 +1570,12 @@ async function collectSettings(form: any, editorMode: Record<AdminSettingsConfig
     const motionTransfer = (model: string) => values.private.channels.some((channel) => channel.enabled && channel.videoPolicies?.[model]?.mode === "motion_transfer");
     const pricingError = modelPricingError(values.public.modelChannel.modelCosts, motionTransfer);
     if (pricingError) { message.error(pricingError); return null; }
+    const splitPolicies = new Map(values.private.channels.flatMap((channel) => Object.entries(channel.videoPolicies ?? {}).filter(([, policy]) => policy.officialPricing.kind === "fal_split_seconds")));
+    const splitModels = new Set([...splitPolicies.keys(), ...values.public.modelChannel.modelCosts.filter((rate) => rate.inputVideoCreditsPerSecond !== undefined).map((rate) => rate.model)]);
+    for (const model of splitModels) {
+        const error = splitVideoPricingError(values.public.modelChannel.modelCosts, model, splitPolicies.get(model));
+        if (error) { message.error(error); return null; }
+    }
     const invalidReserve = values.public.modelChannel.modelCosts.find((rate) => rate.billingMode === "fal_actual" && activePriceRow(values.public.modelChannel.modelCosts, rate.model, rate.resolution, motionTransfer(rate.model)) && (!Number.isFinite(rate.credits) || Math.round(rate.credits * 100) <= 0));
     if (invalidReserve) {
         message.error(`模型 ${invalidReserve.model}（${invalidReserve.resolution || "默认分辨率"}）的预扣秒价必须大于 0，请填写有效单价或删除此占位档`);

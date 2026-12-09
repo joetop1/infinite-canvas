@@ -78,7 +78,7 @@ export function buildModelSettingsRows(channels: AdminModelChannel[], availableM
     return [...rows.values()].sort((a, b) => Number(b.published) - Number(a.published) || a.label.localeCompare(b.label, "zh-CN"));
 }
 
-function priceSummary(row: ModelSettingsRow) {
+function priceSummary(row: ModelSettingsRow): { label: string; credits: number; inputVideoCreditsPerSecond?: number }[] {
     const rule = modelBillingRule(row.rates, row.model);
     if (isImagePricingRule(rule)) {
         const policy = row.rates.find((rate) => !rate.resolution)?.imagePricing;
@@ -92,6 +92,7 @@ function priceSummary(row: ModelSettingsRow) {
     return (tiers.length ? tiers : prices.slice(-1)).map((rate) => ({
         label: rate.resolution ? priceResolutionLabel(rate.resolution) : "",
         credits: rate.credits,
+        inputVideoCreditsPerSecond: rate.inputVideoCreditsPerSecond,
     }));
 }
 
@@ -107,7 +108,7 @@ export function ModelSettingsList({ rows, pricingOnly, tools, onConfigure, disab
     const [category, setCategory] = useState<ModelCategory>();
     const [status, setStatus] = useState<string>();
     const [page, setPage] = useState(1);
-    const items = useMemo(() => rows.filter((row) => !pricingOnly || row.published).map((row) => ({
+    const items = useMemo(() => rows.filter((row) => !pricingOnly || row.published || row.rates.some((rate) => rate.inputVideoCreditsPerSecond !== undefined)).map((row) => ({
         ...row,
         summary: priceSummary(row),
     })), [rows, pricingOnly]);
@@ -155,7 +156,10 @@ export function ModelSettingsList({ rows, pricingOnly, tools, onConfigure, disab
                             return row.summary.length ? (
                                 <Flex wrap gap={5} align="center">
                                     {row.summary.slice(0, 4).map((tier, index) => (
-                                        <Typography.Text key={index} className="text-xs whitespace-nowrap">{tier.label && `${tier.label} `}<strong>{tier.credits}</strong></Typography.Text>
+                                        <Typography.Text key={index} className="text-xs whitespace-nowrap">
+                                            {tier.label && `${tier.label} `}
+                                            {tier.inputVideoCreditsPerSecond !== undefined ? <>输出 <strong>{tier.credits}</strong> · 输入 <strong>{tier.inputVideoCreditsPerSecond}</strong></> : <strong>{tier.credits}</strong>}
+                                        </Typography.Text>
                                     ))}
                                     {row.summary.length > 4 && <Typography.Text type="secondary" className="text-xs">+{row.summary.length - 4} 档</Typography.Text>}
                                     <Typography.Text type="secondary" className="text-xs">{priceUnit(rule, row.category === "video").replace("点（原规则）", "点")}</Typography.Text>

@@ -4,7 +4,7 @@ import { imageModelCapabilityError, imageModelDisplayName, imageModelPickerTags 
 import { supportsVideoEditing } from "@/lib/video-editing";
 import { useChannelTranslationStore } from "@/stores/use-channel-translation-store";
 import { channelModelIdError } from "@/lib/model-channel";
-import { mediaContractError } from "@/lib/media-contract";
+import { configuredVideoContract, mediaContractError, videoNeedsSource } from "@/lib/media-contract";
 import { modelFacetOptions, modelFunction, modelVendor } from "@/lib/model-facets";
 
 import type { ModelMetadata } from "@/lib/openrouter-catalog";
@@ -82,8 +82,13 @@ export function ModelPicker({ config, value, channelId, capability, hasImageRefe
         );
         const filtered = classifiedModels
             .filter((item) => capability !== "image" || Boolean(mediaContractError(item.modelMetadata?.[item.model])) || !imageModelCapabilityError(item.modelMetadata?.[item.model], { hasReferences: hasImageReferences, panorama, forModelPicker: true }))
-            .filter((item) => !videoEditing || supportsVideoEditing(item.model, item.protocol || ""))
-            .filter((item) => capability !== "video" || Boolean(mediaContractError(item.modelMetadata?.[item.model])) || !videoModelReferenceError(item.model, item.protocol || "", { hasImageReferences, hasVideoReferences, hasAudioReferences }, item.modelMetadata?.[item.model]));
+            .filter((item) => !videoEditing || supportsVideoEditing(item.model, item.protocol || "", item.modelMetadata?.[item.model]))
+            .filter((item) => {
+                if (capability !== "video") return true;
+                const metadata = item.modelMetadata?.[item.model];
+                if (mediaContractError(metadata)) return true;
+                return !videoModelReferenceError(item.model, item.protocol || "", { hasImageReferences, hasVideoReferences: hasVideoReferences && !videoNeedsSource(configuredVideoContract(metadata)), hasAudioReferences }, metadata);
+            });
         if (videoEditing || !workflowEnabled || !token) return filtered;
         const scope = config.channelMode === "remote" ? "system" : "personal";
         return [...filtered, ...channels.flatMap((channel) => isWorkflowProtocol(channel.protocol || "") ? channel.workflows.filter((entry) => entry.enabled && entry.capability === capability && entry.provider === channel.protocol).map((entry) => {

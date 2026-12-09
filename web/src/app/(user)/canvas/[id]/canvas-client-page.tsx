@@ -20,6 +20,7 @@ import { preferredVideoEditor } from "@/lib/video-editing";
 import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 import { imageUpscaleContract } from "@/lib/image-model-capabilities";
 import { nativeImageContract, nativeImageInputError } from "@/lib/native-image";
+import { configuredVideoContract, configuredVideoDuration, configuredVideoLabels, configuredVideoResolution, mediaContractReferenceError, splitVideoSource, videoNeedsSource } from "@/lib/media-contract";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
@@ -986,11 +987,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const startVideoEditing = useCallback(async (source: CanvasNodeData, position?: Position) => {
         try {
             const editor = preferredVideoEditor(effectiveConfig);
-            if (!editor) throw new Error("没有可用的视频编辑模型，请在Fal渠道添加并开放Kling O3 Edit或Gemini Omni Flash 1.2 Edit");
+            if (!editor) throw new Error("没有可用的视频编辑模型，请先在 Fal 渠道配置并开放视频编辑模型");
             if (!source.metadata?.content) throw new Error("请先上传或完成原视频");
             const media = await readMediaMetadata(await resolveMediaUrl(source.metadata.storageKey, source.metadata.content), "video");
             const next = createCanvasNode(CanvasNodeType.Video, position || { x: source.position.x + source.width + 90, y: source.position.y }, {
-                status: "idle", excludeUpstreamText: true, videoEditing: true, videoKeepAudio: true, model: editor.model, channelId: editor.channelId,
+                status: "idle", excludeUpstreamText: true, videoEditing: true, videoSourceNodeId: source.id, videoKeepAudio: true, model: editor.model, channelId: editor.channelId,
                 prompt: "编辑视频1：仅修改指定内容，保持人物、其他物体、背景、原动作和镜头不变。", seconds: String(Math.ceil(media.durationMs / 1000)), size: `${media.width || 1280}x${media.height || 720}`, generateAudio: "false",
             });
             next.title = "视频编辑";
@@ -3325,7 +3326,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
             if (draftTaskId) Object.assign(generationConfig, { videoMode: "normal", vquality: "1080p" });
             const workflowRef = mode === "text" ? undefined : sourceNode?.metadata?.workflowRef;
-            const motionTransfer = mode === "video" && !workflowRef && modelMetadataForConfig(generationConfig, generationConfig.model)?.generation_contract?.mode === "motion_transfer";
+            const videoMetadata = mode === "video" && !workflowRef ? modelMetadataForConfig(generationConfig, generationConfig.model) : undefined;
+            const configuredVideo = configuredVideoContract(videoMetadata);
+            const motionTransfer = videoMetadata?.generation_contract?.mode === "motion_transfer";
             if (workflowRef && !useUserStore.getState().token) {
                 message.error("工作流生成需要先登录");
                 return;
@@ -3342,7 +3345,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const multiImageResults = mode === "image" && (imageUpscale || isKIESeedreamLayerDecompositionModel(generationConfig.model) || (generationConfig.channelMode === "remote" && usesMeteredImageLayers(generationConfig.model)));
             const overwriteExisting = (retry || effectiveConfig.nodeRegenerateBehavior === "overwrite") && sourceNode?.type === mode && !sourceNode.metadata?.isBatchRoot
                 && Boolean(sourceNode.metadata?.content || sourceNode.metadata?.clientTaskId)
-                && (workflowRef || !multiImageResults && !nativeImage);
+                && (workflowRef || !multiImageResults && !nativeImage && !videoNeedsSource(configuredVideo));
             const runningRequest = Symbol();
             runningRequestRef.current = runningRequest;
             setRunningNodeId(nodeId);
@@ -3354,10 +3357,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent) && !overwriteExisting;
             const generationContext = draftTaskId ? buildNodeGenerationContext(nodeId, [], [], prompt) : await hydrateNodeGenerationContext(
-                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, motionTransfer, Boolean(nativeImage)),
+                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, motionTransfer, Boolean(nativeImage || configuredVideo)),
             );
             const effectivePrompt = generationContext.prompt.trim();
-            const requestPrompt = imageUpscale ? "" : nativeImage ? effectivePrompt :
+            const requestPrompt = imageUpscale || (configuredVideo && !configuredVideo.bindings?.prompt) ? "" : nativeImage ? effectivePrompt :
                 mode === "video" || (mode === "image" && !isPanoramaNodeType(sourceNode?.type))
                     ? applyCameraPrompt(effectivePrompt, sourceNode?.metadata?.cameraControl)
                     : effectivePrompt;
@@ -3761,9 +3764,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 if (mode === "video") {
                     const videoTranslation = !workflowRef && isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig));
-                    const videoGenerationConfig = motionTransfer ? { ...generationConfig, videoSeconds: "", vquality: "", videoEditing: false, videoMode: "std" } : videoTranslation ? { ...generationConfig, videoSeconds: "", vquality: "" } : workflowRef ? generationConfig : withCanvasVideoAdvancedConfig(generationConfig, generationContext);
+                    const videoGenerationConfig = configuredVideo ? { ...generationConfig, videoSeconds: configuredVideoDuration(configuredVideo, generationConfig.videoSeconds), vquality: configuredVideoResolution(configuredVideo, generationConfig.vquality), videoMode: "std" } : motionTransfer ? { ...generationConfig, videoSeconds: "", vquality: "", videoEditing: false, videoMode: "std" } : videoTranslation ? { ...generationConfig, videoSeconds: "", vquality: "" } : workflowRef ? generationConfig : withCanvasVideoAdvancedConfig(generationConfig, generationContext);
                     const frameReferencesEnabled = motionTransfer || Boolean(workflowRef) || Boolean(geminiVideoOperation(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig))) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
-                    const rawVideoInput = { references: frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? generationContext.referenceImages : [...generationContext.referenceImages, ...[generationContext.firstFrame, generationContext.lastFrame].filter((image): image is ReferenceImage => Boolean(image))], firstFrame: frameReferencesEnabled ? generationContext.firstFrame : null, lastFrame: frameReferencesEnabled ? generationContext.lastFrame : null, videoReferences: generationContext.referenceVideos, audioReferences: generationContext.referenceAudios };
+                    const split = splitVideoSource(configuredVideo, generationContext.referenceVideos, sourceNode?.metadata?.videoSourceNodeId);
+                    const rawVideoInput = { references: configuredVideo || frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? generationContext.referenceImages : [...generationContext.referenceImages, ...[generationContext.firstFrame, generationContext.lastFrame].filter((image): image is ReferenceImage => Boolean(image))], firstFrame: configuredVideo || frameReferencesEnabled ? generationContext.firstFrame : null, lastFrame: configuredVideo || frameReferencesEnabled ? generationContext.lastFrame : null, ...split, audioReferences: generationContext.referenceAudios };
+                    if (configuredVideo) {
+                        const error = mediaContractReferenceError(videoMetadata, rawVideoInput);
+                        if (error) throw new Error(error);
+                    }
                     const videoInput = workflowRef || draftTaskId ? rawVideoInput : selectVideoReferenceMode(videoGenerationConfig, rawVideoInput, false);
                     const { firstFrame, lastFrame, references: videoReferenceImages } = videoInput;
                     const spec = nodeSizeFromRatio(videoGenerationConfig.size, NODE_DEFAULT_SIZE[CanvasNodeType.Video].width, NODE_DEFAULT_SIZE[CanvasNodeType.Video].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
@@ -3774,12 +3782,13 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
-                        title: motionTransfer ? "动作迁移" : videoTranslation ? "视频翻译" : effectivePrompt.slice(0, 32) || "Generated Video",
+                        title: configuredVideo ? configuredVideoLabels[configuredVideo.mode] : motionTransfer ? "动作迁移" : videoTranslation ? "视频翻译" : effectivePrompt.slice(0, 32) || "Generated Video",
                         position: isEmptyVideoNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
                         width: isEmptyVideoNode ? sourceNode.width : spec.width,
                         height: isEmptyVideoNode ? sourceNode.height : spec.height,
                         metadata: { prompt: effectivePrompt, cameraControl: sourceNode?.metadata?.cameraControl, status: NODE_STATUS_LOADING, model: videoGenerationConfig.model, channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId, workflowRef, size: videoGenerationConfig.size, seconds: videoGenerationConfig.videoSeconds, vquality: videoGenerationConfig.vquality, mode: videoGenerationConfig.videoMode, videoReferenceMode: videoGenerationConfig.videoReferenceMode, videoEditing: videoGenerationConfig.videoEditing, videoKeepAudio: videoGenerationConfig.videoKeepAudio, videoTargetLanguage: videoGenerationConfig.videoTargetLanguage, negativePrompt: videoGenerationConfig.videoNegativePrompt, multiShot: videoGenerationConfig.videoMultiShot, shotType: videoGenerationConfig.videoShotType, generateAudio: videoGenerationConfig.videoGenerateAudio, characterOrientation: videoGenerationConfig.videoCharacterOrientation, watermark: videoGenerationConfig.videoWatermark, references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, referenceVideos: videoInput.videoReferences, referenceAudios: videoInput.audioReferences, firstFrame, lastFrame }), firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId, lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId, klingImageNodeIds: sourceNode?.metadata?.klingImageNodeIds, klingMultiPrompt: sourceNode?.metadata?.klingMultiPrompt, klingElementList: sourceNode?.metadata?.klingElementList, startedAt: generationStartedAt, progress: 0, clientTaskId, videoTaskId: clientTaskId, videoDraft: videoGenerationConfig.videoMode === "draft", videoDraftTaskId: draftTaskId },
                     };
+                    if (configuredVideo) Object.assign(videoNode.metadata!, { configuredVideoInputNodeId: nodeId, videoSourceNodeId: split.sourceVideo?.id, videoSourceReference: split.sourceVideo });
                     pendingChildIds = [videoId];
                     setNodes((prev) => (isEmptyVideoNode ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...videoNode.metadata, taskBackend: undefined, videoTaskVideoId: undefined, videoTaskTranslation: undefined } } : {}) } : node)) : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode]));
                     if (!isEmptyVideoNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }]);
@@ -4381,7 +4390,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData) => {
             if (node.type === CanvasNodeType.Video && !node.metadata?.videoDraft && node.metadata?.videoDraftTaskId) return handleGenerateNode(node.id, "video", node.metadata.prompt || "", node.metadata.videoDraftTaskId, true);
-            const sourceNode = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current) || node;
+            const inputNodeId = node.type === CanvasNodeType.Video ? node.metadata?.configuredVideoInputNodeId : undefined;
+            const sourceNode = (inputNodeId ? nodesRef.current.find((item) => item.id === inputNodeId) : undefined) || findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current) || node;
             const retryWorkflowRef = node.metadata?.workflowRef;
             if (node.type === CanvasNodeType.Video && ["submitting", "submission_unknown", "recovery_needed"].includes(node.metadata?.videoTaskPhase || "")) {
                 message.warning("该视频任务尚未确认最终结果。请先核对服务商任务状态，再新建任务，避免重复扣费。");
@@ -4413,7 +4423,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         size: isPanorama ? PANORAMA_IMAGE_SIZE : savedImageMetadata.size || effectiveConfig.size,
                         count: "1",
                     }
-                    : { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
+                    : { ...buildGenerationConfig(effectiveConfig, inputNodeId ? node : sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
             if (retryWorkflowRef && !useUserStore.getState().token) {
                 message.error("工作流生成需要先登录");
                 return;
@@ -4423,9 +4433,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return;
             }
 
-            const motionTransfer = node.type === CanvasNodeType.Video && !retryWorkflowRef && modelMetadataForConfig(generationConfig, generationConfig.model)?.generation_contract?.mode === "motion_transfer";
+            const videoMetadata = node.type === CanvasNodeType.Video && !retryWorkflowRef ? modelMetadataForConfig(generationConfig, generationConfig.model) : undefined;
+            const configuredVideo = configuredVideoContract(videoMetadata);
+            const motionTransfer = videoMetadata?.generation_contract?.mode === "motion_transfer";
             const context = useSavedImageMetadata ? null : await hydrateNodeGenerationContext(
-                buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || "", motionTransfer),
+                buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || "", motionTransfer, Boolean(configuredVideo)),
             ).catch((error: unknown) => {
                 if (!useCurrentImageInputs) throw error;
                 return null;
@@ -4434,7 +4446,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const nativeImage = isCanvasImageNodeType(node.type) && !retryWorkflowRef ? nativeImageContract(modelMetadataForConfig(generationConfig, generationConfig.model, "image")) : undefined;
             const prompt = (isPanorama ? savedImageMetadata?.panoramaFinalPrompt || "" : savedImageMetadata?.prompt || (useCurrentImageInputs ? "" : context?.prompt) || "").trim();
             const requestPrompt = isPanorama || nativeImage ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
-            if (!prompt && !retryWorkflowRef && !motionTransfer && !imageUpscale && !nativeImage && !(node.type === CanvasNodeType.Video && (isAutoDLConfig(generationConfig) || isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig)) || geminiVideoOperation(generationConfig.model, channelProtocolForConfig(generationConfig)) === "upscale"))) {
+            if (!prompt && !retryWorkflowRef && !motionTransfer && !imageUpscale && !nativeImage && !(configuredVideo && !configuredVideo.bindings?.prompt?.required) && !(node.type === CanvasNodeType.Video && (isAutoDLConfig(generationConfig) || isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig)) || geminiVideoOperation(generationConfig.model, channelProtocolForConfig(generationConfig)) === "upscale"))) {
                 message.warning("找不到提示词，无法重试");
                 return;
             }
@@ -4483,15 +4495,18 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const videoTranslation = !retryWorkflowRef && isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig));
                     const videoGenerationConfig = videoTranslation
                         ? { ...generationConfig, videoTargetLanguage: node.metadata?.videoTargetLanguage ?? generationConfig.videoTargetLanguage }
+                        : configuredVideo ? { ...generationConfig, videoSeconds: configuredVideoDuration(configuredVideo, generationConfig.videoSeconds), vquality: configuredVideoResolution(configuredVideo, generationConfig.vquality), videoMode: "std" }
                         : motionTransfer ? { ...generationConfig, videoSeconds: "", vquality: "", videoEditing: false, videoMode: "std" }
                         : retryWorkflowRef || !context ? generationConfig : withCanvasVideoAdvancedConfig(generationConfig, context);
                     const frameReferencesEnabled = motionTransfer || Boolean(retryWorkflowRef) || Boolean(geminiVideoOperation(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig))) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
                     const firstFrame = frameReferencesEnabled ? context?.firstFrame || null : null;
                     const lastFrame = frameReferencesEnabled ? context?.lastFrame || null : null;
                     const references = frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? retryImages : [...retryImages, ...[context?.firstFrame, context?.lastFrame].filter((image): image is ReferenceImage => Boolean(image))];
+                    const split = splitVideoSource(configuredVideo, context?.referenceVideos || [], node.metadata?.videoSourceNodeId || sourceNode.metadata?.videoSourceNodeId);
+                    const sourceVideo = configuredVideo && videoNeedsSource(configuredVideo) ? split.sourceVideo ?? node.metadata?.videoSourceReference : undefined;
                     const task = await submitNodeTask(node.id, retryVideoTaskId, async (signal, onServerTask) => retryWorkflowRef
                         ? await workflowVideoTask(await submitCanvasWorkflowTask(retryWorkflowRef, videoGenerationConfig, "video", requestPrompt, [firstFrame, ...references, lastFrame].filter((image): image is ReferenceImage => Boolean(image)), context?.referenceVideos || [], context?.referenceAudios || [], node.id, projectId, retryVideoTaskId, () => onServerTask("workflow"), signal))
-                        : (await createVideoGenerationTask(videoGenerationConfig, requestPrompt, { references, firstFrame, lastFrame, videoReferences: context?.referenceVideos || [], audioReferences: context?.referenceAudios || [] }, undefined, { signal, onServerTask, clientTaskId: retryVideoTaskId, source: "canvas", sourceId: node.id })).task);
+                        : (await createVideoGenerationTask(videoGenerationConfig, requestPrompt, { references, firstFrame, lastFrame, videoReferences: split.videoReferences.filter((video) => video.id !== sourceVideo?.id), sourceVideo, audioReferences: context?.referenceAudios || [] }, undefined, { signal, onServerTask, clientTaskId: retryVideoTaskId, source: "canvas", sourceId: node.id })).task);
                     if (!isNodeTaskActive(node.id, retryVideoTaskId)) return;
                     setNodes((prev) => applyCanvasVideoTaskUpdate(prev, node.id, task, videoGenerationConfig, retryStartedAt, { width: node.width, height: node.height }, retryVideoTaskId));
                     return;
@@ -4874,7 +4889,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                         onPromptChange={handleNodePromptChange}
                                         onConfigChange={handleConfigNodeChange}
                                         onGenerate={(nodeId, mode, prompt) => {
-                                            if (panelNode.metadata?.status === "stopped" && !prompt.trim()) void handleRetryNode(panelNode);
+                                            if (panelNode.metadata?.status === "stopped" && (!prompt.trim() || panelNode.metadata.configuredVideoInputNodeId)) void handleRetryNode(panelNode);
                                             else void handleGenerateNode(nodeId, mode, prompt);
                                         }}
                                         onStop={handleStopNode}

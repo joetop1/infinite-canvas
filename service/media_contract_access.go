@@ -31,6 +31,14 @@ func CheckMediaContractAccess(ctx context.Context, channel model.ModelChannel, n
 		input, _ = input["input"].(map[string]any)
 	}
 	if policy, ok := configuredVideoPolicy(channel, name); ok {
+		if IsSplitVideoPolicyMode(policy.Mode) {
+			media, err := PrepareSplitVideoPolicyMedia(ctx, channel, name, body)
+			if err != nil {
+				return err
+			}
+			media.Close()
+			return nil
+		}
 		if policy.Mode == model.VideoPolicyModeMotionTransfer {
 			source, err := PrepareMotionVideoSource(ctx, channel, name, body)
 			if err != nil {

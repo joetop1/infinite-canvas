@@ -50,6 +50,7 @@ type motionMediaInfo struct {
 	width   int
 	height  int
 	seconds float64
+	fps     float64
 }
 
 // PrepareMotionVideoSource snapshots and checks the two provider inputs before
@@ -102,14 +103,18 @@ func PrepareMotionVideoSource(ctx context.Context, channel model.ModelChannel, n
 
 func (source *MotionVideoSource) Close() {
 	for _, media := range source.files {
-		media.file.Close()
-		os.Remove(media.file.Name())
+		media.close()
 	}
 	source.files = nil
 	if source.hasSlot {
 		<-videoProbeSlots
 		source.hasSlot = false
 	}
+}
+
+func (media motionSourceFile) close() {
+	media.file.Close()
+	os.Remove(media.file.Name())
 }
 
 func (source *MotionVideoSource) Stage(ctx context.Context, channel model.ModelChannel) ([]byte, error) {
@@ -183,6 +188,10 @@ func validateMotionMedia(info motionMediaInfo, role string, limits model.VideoPo
 		info.seconds > limits.MaxSeconds || info.seconds > limits.TotalSeconds) {
 		return fmt.Errorf("驱动视频时长不符合限制")
 	}
+	if role == "videos" && (limits.MinFPS > 0 || limits.MaxFPS > 0) &&
+		(!validVideoPolicyDuration(info.fps) || info.fps < limits.MinFPS || limits.MaxFPS > 0 && info.fps > limits.MaxFPS) {
+		return fmt.Errorf("视频帧率不符合限制")
+	}
 	return nil
 }
 
@@ -207,16 +216,17 @@ func probeMotionMedia(ctx context.Context, file *os.File, role string) (motionMe
 	defer cancel()
 	data, err := exec.CommandContext(probeCtx, "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
 		"-format_whitelist", formats, "-select_streams", "V:0",
-		"-show_entries", "stream=width,height,codec_name:format=format_name,duration:format_tags=major_brand",
+		"-show_entries", "stream=width,height,codec_name,avg_frame_rate:format=format_name,duration:format_tags=major_brand",
 		"-of", "json", file.Name()).Output()
 	if err != nil {
 		return motionMediaInfo{}, fmt.Errorf("无法读取素材格式、尺寸或时长")
 	}
 	var result struct {
 		Streams []struct {
-			Width  int    `json:"width"`
-			Height int    `json:"height"`
-			Codec  string `json:"codec_name"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+			Codec     string `json:"codec_name"`
+			FrameRate string `json:"avg_frame_rate"`
 		} `json:"streams"`
 		Format struct {
 			Name     string            `json:"format_name"`
@@ -234,6 +244,13 @@ func probeMotionMedia(ctx context.Context, file *os.File, role string) (motionMe
 		return info, nil
 	}
 	info.seconds, _ = strconv.ParseFloat(result.Format.Duration, 64)
+	if numerator, denominator, ok := strings.Cut(stream.FrameRate, "/"); ok {
+		frames, frameErr := strconv.ParseFloat(numerator, 64)
+		seconds, secondsErr := strconv.ParseFloat(denominator, 64)
+		if frameErr == nil && secondsErr == nil && validVideoPolicyDuration(seconds) {
+			info.fps = frames / seconds
+		}
+	}
 	brand := strings.ToLower(strings.TrimSpace(result.Format.Tags["major_brand"]))
 	switch {
 	case strings.Contains(result.Format.Name, "matroska") && slices.Contains([]string{"vp8", "vp9", "av1"}, stream.Codec):

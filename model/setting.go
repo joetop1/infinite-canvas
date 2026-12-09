@@ -73,6 +73,8 @@ type VideoModelPolicy struct {
 	Images                      *VideoPolicyMediaLimits    `json:"images,omitempty"`
 	Videos                      *VideoPolicyMediaLimits    `json:"videos,omitempty"`
 	Audios                      *VideoPolicyMediaLimits    `json:"audios,omitempty"`
+	SourceVideo                 *VideoPolicyMediaLimits    `json:"sourceVideo,omitempty"`
+	VideoTotalSeconds           float64                    `json:"videoTotalSeconds,omitempty"`
 	OfficialPricing             VideoPolicyOfficialPricing `json:"officialPricing"`
 }
 
@@ -86,14 +88,20 @@ type VideoPolicyMediaLimits struct {
 	MinSide      int      `json:"minSide,omitempty"`
 	MaxShortSide int      `json:"maxShortSide,omitempty"`
 	MaxLongSide  int      `json:"maxLongSide,omitempty"`
+	MinFPS       float64  `json:"minFps,omitempty"`
+	MaxFPS       float64  `json:"maxFps,omitempty"`
 }
 
 const (
 	VideoPolicyModeMotionTransfer       = "motion_transfer"
+	VideoPolicyModeReferenceVideo       = "reference_video"
+	VideoPolicyModeEditVideo            = "edit_video"
+	VideoPolicyModeExtendVideo          = "extend_video"
 	VideoPolicyPrechargeDriverDuration  = "driver_duration"
 	VideoPolicyPrechargeEstimatedOutput = "estimated_output_duration"
 	VideoPriceMappingFalToken           = "fal_video_token"
 	VideoPriceMappingFalFlatSeconds     = "fal_flat_seconds"
+	VideoPriceMappingFalSplitSeconds    = "fal_split_seconds"
 )
 
 type VideoPolicyOfficialPricing struct {
@@ -170,6 +178,7 @@ type ModelCost struct {
 	Resolution                  string              `json:"resolution,omitempty"`
 	Credits                     float64             `json:"credits"`
 	InputImageCredits           float64             `json:"inputImageCredits,omitempty"`
+	InputVideoCreditsPerSecond  float64             `json:"inputVideoCreditsPerSecond,omitempty"`
 	BillingRule                 string              `json:"billingRule,omitempty"`
 	BillingMode                 string              `json:"billingMode,omitempty"`
 	BillingMultiplier           float64             `json:"billingMultiplier,omitempty"`

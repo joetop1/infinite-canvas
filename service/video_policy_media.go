@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,11 +31,78 @@ type videoMediaGroup struct {
 }
 
 func videoMediaGroups(policy model.VideoModelPolicy) []videoMediaGroup {
-	return []videoMediaGroup{
-		{"images", []string{"images", "first_frame", "last_frame"}, policy.Images},
-		{"videos", []string{"videos"}, policy.Videos},
-		{"audios", []string{"audios"}, policy.Audios},
+	var groups []videoMediaGroup
+	if policy.SourceVideo != nil {
+		groups = append(groups, videoMediaGroup{"source_video", []string{"source_video"}, policy.SourceVideo})
 	}
+	return append(groups,
+		videoMediaGroup{"images", []string{"images", "first_frame", "last_frame"}, policy.Images},
+		videoMediaGroup{"videos", []string{"videos"}, policy.Videos},
+		videoMediaGroup{"audios", []string{"audios"}, policy.Audios},
+	)
+}
+
+func bindSplitVideoPolicyInput(entry *mediaContractEntry, policy model.VideoModelPolicy, required []string) error {
+	contract := &entry.Description
+	vendor := contract.Bindings
+	prompt, resolution := vendor["prompt"], vendor["resolution"]
+	if contract.Capability != "video" || prompt.Name != "prompt" || prompt.Type != "string" ||
+		!slices.Contains(required, prompt.Name) || resolution.Name != "resolution" || resolution.Type != "string" || len(resolution.Values) == 0 {
+		return fmt.Errorf("此模板需要提供官方必填提示词和可选的分辨率档位")
+	}
+	bindings := map[string]model.MediaContractField{"prompt": prompt, "resolution": resolution}
+	officialSource := contractTypeSchema(entry.Properties["video_url"], "string", 0)
+	if policy.Mode == model.VideoPolicyModeReferenceVideo {
+		if entry.Properties["video_url"] != nil {
+			return fmt.Errorf("参考生视频模板仅接收独立参考素材")
+		}
+	} else {
+		if officialSource == nil || !slices.Contains(required, "video_url") {
+			return fmt.Errorf("此模板需要官方规范提供一段必填原视频")
+		}
+		bindings["source_video"] = model.MediaContractField{Name: "video_url", Type: "string", MaxItems: 1}
+	}
+	if policy.Mode == model.VideoPolicyModeEditVideo {
+		if vendor["duration"].Name != "" {
+			return fmt.Errorf("官方编辑时长与源视频时长模板不匹配")
+		}
+	} else if duration := vendor["duration"]; duration.Name == "duration" && duration.Type == "integer" {
+		if policy.AutoOutputSeconds > 0 && contractTypeSchema(entry.Properties[duration.Name], "null", 0) == nil {
+			return fmt.Errorf("官方规范不支持自动输出时长")
+		}
+		bindings["duration"] = duration
+	} else {
+		return fmt.Errorf("此模板需要官方规范提供整数输出时长")
+	}
+	for _, group := range []struct {
+		role  string
+		field string
+		limit *model.VideoPolicyMediaLimits
+	}{{"images", "reference_image_urls", policy.Images}, {"videos", "reference_video_urls", policy.Videos}, {"audios", "reference_audio_urls", policy.Audios}} {
+		if entry.Properties[group.field] == nil && group.limit == nil {
+			continue
+		}
+		field := vendor[group.role]
+		if field.Name != group.field || field.Type != "array" || group.limit == nil || field.MaxItems > 0 && group.limit.MaxItems > field.MaxItems {
+			return fmt.Errorf("请按官方规范设置%s数量和素材限制", mediaRoleLabel(group.role))
+		}
+		bindings[group.role] = field
+	}
+	if policy.Mode == model.VideoPolicyModeReferenceVideo &&
+		bindings["images"].Name == "" && bindings["videos"].Name == "" && bindings["audios"].Name == "" {
+		return fmt.Errorf("官方规范没有可用的参考素材")
+	}
+	if ratio := vendor["ratio"]; ratio.Name == "aspect_ratio" && ratio.Type == "string" {
+		bindings["ratio"] = ratio
+	}
+	for _, name := range []string{"audio", "generate_audio"} {
+		if audio := contractTypeSchema(entry.Properties[name], "boolean", 0); audio != nil {
+			bindings["audio"] = contractField(name, audio)
+			break
+		}
+	}
+	contract.Bindings = bindings
+	return nil
 }
 
 func applyVideoPolicyToContract(contract *model.MediaContract, policy model.VideoModelPolicy) error {
@@ -58,7 +126,8 @@ func applyVideoPolicyToContract(contract *model.MediaContract, policy model.Vide
 		contract.OutputDurationOffsetSeconds = policy.OutputDurationOffsetSeconds
 		return nil
 	}
-	if contract.Capability != "video" || contract.Bindings["duration"].Name == "" || contract.Bindings["resolution"].Name == "" {
+	split := IsSplitVideoPolicyMode(policy.Mode)
+	if contract.Capability != "video" || contract.Bindings["duration"].Name == "" && policy.Mode != model.VideoPolicyModeEditVideo || contract.Bindings["resolution"].Name == "" {
 		return fmt.Errorf("此规则需要官方视频规范提供时长和分辨率字段")
 	}
 	if policy.AutoOutputSeconds > 0 {
@@ -75,6 +144,28 @@ func applyVideoPolicyToContract(contract *model.MediaContract, policy model.Vide
 	contract.AutoOutputSeconds = policy.AutoOutputSeconds
 	contract.VideoInputMultiplier = policy.VideoInputMultiplier
 	contract.MediaLimits = make(map[string]model.VideoPolicyMediaLimits)
+	if split {
+		contract.Mode = policy.Mode
+		contract.RequiresReference = true
+		contract.VideoTotalSeconds = policy.VideoTotalSeconds
+		resolution := contract.Bindings["resolution"]
+		var tiers []any
+		for _, value := range policy.OfficialPricing.Resolutions {
+			match, err := castContractValue(value, resolution)
+			if err != nil {
+				return fmt.Errorf("分辨率 %s 不在官方规范中", value)
+			}
+			tiers = append(tiers, match)
+		}
+		if len(tiers) == 0 {
+			return fmt.Errorf("请配置至少一个官方分辨率档位")
+		}
+		if !slices.ContainsFunc(tiers, func(tier any) bool { return contractText(tier) == contractText(resolution.Default) }) {
+			resolution.Default = tiers[0]
+		}
+		resolution.Values = tiers
+		contract.Bindings["resolution"] = resolution
+	}
 	if field := contract.Bindings["audio"]; field.Name != "" {
 		contract.NativeAudio = true
 	}
@@ -124,6 +215,17 @@ func validateVideoPolicyInput(contract model.MediaContract, policy model.VideoMo
 			}
 		}
 		return nil
+	}
+	if IsSplitVideoPolicyMode(policy.Mode) {
+		if policy.SourceVideo != nil && len(contractReferences(input[contract.Bindings["source_video"].Name])) != 1 {
+			return fmt.Errorf("请添加一段原视频")
+		}
+		if policy.SourceVideo == nil &&
+			len(contractReferences(input[contract.Bindings["images"].Name]))+
+				len(contractReferences(input[contract.Bindings["videos"].Name]))+
+				len(contractReferences(input[contract.Bindings["audios"].Name])) == 0 {
+			return fmt.Errorf("此模型需要至少一份参考素材")
+		}
 	}
 	if task := contractText(input["task"]); task != "" && task != "reference" {
 		return fmt.Errorf("此计费配置仅支持常规参考生成")
@@ -193,6 +295,10 @@ func probeVideoPolicyMedia(ctx context.Context, role, value string, maxBytes int
 	default:
 		return 0, fmt.Errorf("媒体核验繁忙，请稍后重试")
 	}
+	return probeVideoPolicyMediaWithinSlot(ctx, role, value, maxBytes, nil)
+}
+
+func probeVideoPolicyMediaWithinSlot(ctx context.Context, role, value string, maxBytes int64, allowedFormats []string) (float64, error) {
 	reader, err := openVideoPolicyMedia(ctx, role, value, maxBytes)
 	if err != nil {
 		return 0, err
@@ -223,6 +329,9 @@ func probeVideoPolicyMedia(ctx context.Context, role, value string, maxBytes int
 	formats, stream := "mov,matroska,webm", "V:0"
 	if role == "audios" {
 		formats, stream = "mp3,wav,flac,ogg,aac,mov,matroska,webm", "a:0"
+	}
+	if len(allowedFormats) > 0 {
+		formats = strings.Join(allowedFormats, ",")
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

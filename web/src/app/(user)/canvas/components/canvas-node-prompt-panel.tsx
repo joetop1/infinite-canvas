@@ -1,8 +1,8 @@
 "use client";
 
-import { motionTransferInputError } from "@/lib/media-contract";
+import { configuredVideoContract, configuredVideoDuration, configuredVideoInputDurations, configuredVideoResolution, mediaContractReferenceError, motionTransferInputError } from "@/lib/media-contract";
 import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/lib/seed-audio-video-translation";
-import type { NodeGenerationContext } from "./canvas-node-generation";
+import { configuredCanvasVideoInput, type NodeGenerationContext } from "./canvas-node-generation";
 import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 
 import { imageModelCapabilityError, imageUpscaleContract, imageUpscaleResolution } from "@/lib/image-model-capabilities";
@@ -83,8 +83,10 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const hasVideoImageReferences = mode === "video" && (framesOnly ? Boolean(node.metadata?.firstFrameNodeId || node.metadata?.lastFrameNodeId) : mentionReferences.some((reference) => reference.active && reference.kind === "image") || connectedNodes.some((item) => isCanvasImageNodeType(item.type)) || (!omniLimits && Boolean(node.metadata?.firstFrameNodeId || node.metadata?.lastFrameNodeId)));
     const hasVideoReferences = mode === "video" && !framesOnly && mentionReferences.some((reference) => reference.active && reference.kind === "video");
     const hasAudioReferences = mode === "video" && !framesOnly && mentionReferences.some((reference) => reference.active && reference.kind === "audio");
-    const editModelError = node.metadata?.videoEditing && !videoTranslation && !geminiVideoOperation(config.model, channelProtocolForConfig(config)) && !supportsVideoEditing(config.model, channelProtocolForConfig(config)) ? "请选择已适配的视频编辑模型" : "";
-    const videoReferenceError = editModelError || (mode === "video" && !node.metadata?.workflowRef ? videoModelReferenceError(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }), { hasImageReferences: hasVideoImageReferences, hasVideoReferences, hasAudioReferences }, modelMetadataForConfig(config, config.model)) : "");
+    const videoMetadata = mode === "video" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model) : undefined;
+    const configuredVideo = configuredVideoContract(videoMetadata);
+    const editModelError = node.metadata?.videoEditing && !videoTranslation && !geminiVideoOperation(config.model, channelProtocolForConfig(config)) && !supportsVideoEditing(config.model, channelProtocolForConfig(config), videoMetadata) ? "请选择已适配的视频编辑模型" : "";
+    const videoReferenceError = editModelError || (mode === "video" && !node.metadata?.workflowRef && !configuredVideo ? videoModelReferenceError(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }), { hasImageReferences: hasVideoImageReferences, hasVideoReferences, hasAudioReferences }, videoMetadata) : "");
     const hasImageReferences = hasImageContent || mentionReferences.some((reference) => reference.active && reference.kind === "image") || connectedNodes.some((item) => isCanvasImageNodeType(item.type));
     const imageMetadata = mode === "image" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model, "image") : undefined;
     const imageUpscale = imageUpscaleContract(imageMetadata);
@@ -107,35 +109,40 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         prompt: nativeInput.prompt, imageCount: new Set([...nativeInput.referenceImages.map((image) => image.id), ...(hasImageContent ? [node.id] : [])]).size,
         videos: nativeInput.referenceVideos, task: config.imageTask,
     }) : "";
-    const modelError = videoReferenceError || (nativeImage && !isPanorama ? nativeError : imageReferenceError);
+    const configuredContext = configuredVideo ? readVideoBillingInput(prompt, false, true) : undefined;
+    const configuredInput = configuredVideo && configuredContext ? configuredCanvasVideoInput(configuredVideo, configuredContext, node.metadata?.videoSourceNodeId) : undefined;
+    const configuredError = configuredInput ? mediaContractReferenceError(videoMetadata, configuredInput) || (configuredVideo?.bindings?.prompt?.required && !configuredContext?.prompt.trim() ? "请输入视频提示词" : "") : "";
+    const modelError = videoReferenceError || (node.metadata?.status === "stopped" && node.metadata.configuredVideoInputNodeId ? "" : configuredError) || (nativeImage && !isPanorama ? nativeError : imageReferenceError);
     const workflowRef = node.metadata?.workflowRef;
     const billingModel = workflowRef
         ? `workflow:${workflowRef.scope}:${workflowRef.channelId}:${workflowRef.kind}:${workflowRef.workflowId}`
         : config.model;
     const imagePricing = mode === "image" && config.channelMode === "remote" && !workflowRef ? imagePricingRuleForModel(modelCosts, billingModel) : undefined;
-    const videoPolicy = mode === "video" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, billingModel)?.generation_contract : undefined;
+    const videoPolicy = videoMetadata?.generation_contract;
     const motionTransfer = videoPolicy?.mode === "motion_transfer";
     const motionInput = motionTransfer ? readVideoBillingInput("", true) : undefined;
     const motionError = motionInput ? motionTransferInputError({ ...motionInput, references: motionInput.referenceImages, videoReferences: motionInput.referenceVideos, audioReferences: motionInput.referenceAudios }) : "";
     const sourceVideos = motionInput?.referenceVideos ?? (videoTranslation ? readVideoBillingInput("").referenceVideos : undefined);
-    const sourceDurationMs = sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
+    const sourceDurationMs = configuredInput ? configuredInput.sourceVideo?.durationMs : sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
+    const videoResolution = configuredVideo ? configuredVideoResolution(configuredVideo, config.vquality) : config.vquality;
     const credits = requestCreditCost({
         channelMode: config.channelMode,
         modelCosts,
         model: billingModel,
-        resolution: mode === "video" ? config.vquality : undefined,
+        resolution: mode === "video" ? videoResolution : undefined,
         imageResolution: mode === "image" ? nativeResolution || imageUpscaleResolution(imageMetadata, config.quality) || imageCreditResolution(config) : undefined,
         imageUpscaleMaxInputs: imageUpscale ? imageUpscale.maxReferences ?? 1 : undefined,
         count: mode === "image" ? imageUpscale ? imageReferenceCount : config.count : 1,
         requestCount: mode === "image" && !imageUpscale && !nativeImage ? config.count : 1,
-        seconds: mode === "video" ? config.videoSeconds : undefined,
+        seconds: mode === "video" ? configuredVideo ? configuredVideoDuration(configuredVideo, config.videoSeconds) : config.videoSeconds : undefined,
         sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
+        inputVideoDurationsMs: configuredInput ? configuredVideoInputDurations(configuredInput.sourceVideo, configuredInput.videoReferences) : undefined,
         videoPolicy,
         inputVideoCount: videoPolicy?.mediaLimits?.videos ? readVideoBillingInput(prompt).referenceVideos.length : undefined,
         inputImageCount: Number(hasVideoImageReferences),
         templateInputImageCount: () => estimateCanvasVideoInputImages({ ...config, videoReferenceMode: node.metadata?.videoReferenceMode }, readVideoBillingInput(prompt)),
     });
-    const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, billingModel, config.vquality, motionTransfer) : undefined;
+    const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, billingModel, videoResolution, motionTransfer) : undefined;
     const actualBilling = billingRate?.billingMode === "fal_actual";
     const sourceBilling = billingRate?.billingRule === "fal_actual_source_video";
 
@@ -149,12 +156,12 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     };
 
     const isGeminiUpscale = mode === "video" && geminiVideoOperation(config.model, channelProtocolForConfig(config)) === "upscale";
-    const canSubmit = node.metadata?.status === "stopped" || (nativeImage ? !nativeError : imageUpscale ? hasImageReferences : motionTransfer ? !motionError : videoTranslation
+    const canSubmit = node.metadata?.status === "stopped" || (configuredVideo ? !configuredError : nativeImage ? !nativeError : imageUpscale ? hasImageReferences : motionTransfer ? !motionError : videoTranslation
         ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage)
         : (isGeminiUpscale && hasVideoReferences) || Boolean(prompt.trim()) || (mode !== "text" && Boolean(node.metadata?.workflowRef)) || (mode === "video" && isAutoDLConfig(config) && getAutoDLCapabilities(autodlWorkflow)?.promptRequired === false) || (isPanorama && (hasImageContent || mentionReferences.length > 0)));
 
     const submit = () => {
-        const text = videoTranslation || motionTransfer || imageUpscale || noNativePrompt ? "" : prompt.trim();
+        const text = videoTranslation || motionTransfer || imageUpscale || noNativePrompt || configuredVideo && !configuredVideo.bindings?.prompt ? "" : prompt.trim();
         if (!canSubmit || generating || isStopping || modelError) return;
         onGenerate(node.id, mode, text);
     };
@@ -241,7 +248,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
             </div>
             {imagePricing ? <div className="mt-1 text-[11px] opacity-70">{imagePricingSummary(imagePricing)}</div> : null}
             {nativeActualBilling && <div className="mt-1 text-[11px] opacity-70">按 Fal 实际账单 × {nativeRate.billingMultiplier ?? 1.5} 结算，多退少补。</div>}
-            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{configuredVideo ? credits === null ? "输入与输出分项预扣，以服务端核验时长后计算为准" : "输入与输出分项预扣估算" : sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {modelError ? <div className="mt-1 text-xs text-red-500">{modelError}</div> : null}
             <Modal title="编辑提示词" open={expanded && !videoTranslation && !motionTransfer} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>

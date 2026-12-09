@@ -1,6 +1,8 @@
 import { geminiVideoInputError, geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { normalizeLocalChannels, type AiConfig } from "@/stores/use-config-store";
-import type { VideoReferenceInput } from "@/services/api/video";
+import type { NormalizedVideoReferenceInput } from "@/services/api/video";
+import { configuredVideoContract } from "@/lib/media-contract";
+import type { ProviderModelMetadata } from "@/lib/openrouter-catalog";
 
 export const VIDEO_EDIT_MODELS = [
     "fal-ai/kling-video/o3/pro/video-to-video/edit",
@@ -8,13 +10,13 @@ export const VIDEO_EDIT_MODELS = [
     "google/gemini-omni-flash/v1.2/edit",
 ];
 
-export function supportsVideoEditing(model: string, protocol: string) {
-    return protocol === "fal" && VIDEO_EDIT_MODELS.includes(model);
+export function supportsVideoEditing(model: string, protocol: string, metadata?: ProviderModelMetadata) {
+    return protocol === "fal" && (VIDEO_EDIT_MODELS.includes(model) || configuredVideoContract(metadata)?.mode === "edit_video");
 }
 
 export function videoEditingOptions(config: AiConfig) {
     const channels = config.channelMode === "remote" ? config.publicChannels : normalizeLocalChannels(config);
-    return channels.flatMap((channel) => (channel.models || []).filter((model) => supportsVideoEditing(model, channel.protocol || "")).map((model) => ({ model, channelId: channel.id || "" })));
+    return channels.flatMap((channel) => (channel.models || []).filter((model) => supportsVideoEditing(model, channel.protocol || "", channel.modelMetadata?.[model])).map((model) => ({ model, channelId: channel.id || "" })));
 }
 
 export function preferredVideoEditor(config: AiConfig) {
@@ -22,7 +24,7 @@ export function preferredVideoEditor(config: AiConfig) {
     return options.find((item) => item.model === config.videoModel && item.channelId === config.videoChannelId) || options[0];
 }
 
-export function videoEditingInputError(input: Required<VideoReferenceInput>, model = "") {
+export function videoEditingInputError(input: NormalizedVideoReferenceInput, model = "") {
     if (geminiVideoOperation(model) === "edit") return geminiVideoInputError("edit", { vquality: "720p" }, input);
     if (input.videoReferences.length !== 1) return "视频编辑需要且只支持一段原视频";
     if (input.references.length > 4) return "Kling O3 编辑最多支持 4 张参考图";

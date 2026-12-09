@@ -1,7 +1,7 @@
 import { geminiReferencePrompt, geminiVideoInputError, geminiVideoOperation, geminiVideoRatio, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 import { isSeedAudioVideoTranslation, seedAudioTranslationInputError, seedAudioTranslationRequest } from "@/lib/seed-audio-video-translation";
 import { supportsVideoEditing, videoEditingInputError, videoEditingPrompt } from "@/lib/video-editing";
-import { mediaContractReferenceError, motionTransferInputError } from "@/lib/media-contract";
+import { configuredVideoContract, configuredVideoDuration, configuredVideoResolution, mediaContractReferenceError, motionTransferInputError, videoNeedsSource } from "@/lib/media-contract";
 import { channelModelIdError } from "@/lib/model-channel";
 import { readMediaMetadata } from "@/lib/media-metadata";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
@@ -117,7 +117,9 @@ export type VideoReferenceInput = {
     audioReferences?: ReferenceAudio[];
     firstFrame?: ReferenceImage | null;
     lastFrame?: ReferenceImage | null;
+    sourceVideo?: ReferenceVideo | null;
 };
+export type NormalizedVideoReferenceInput = Required<Omit<VideoReferenceInput, "sourceVideo">> & Pick<VideoReferenceInput, "sourceVideo">;
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] | VideoReferenceInput = [], videoReferencesOrProgress?: ReferenceVideo[] | ((progress: number) => void), audioReferences: ReferenceAudio[] = []) {
     const legacyVideoReferences = Array.isArray(videoReferencesOrProgress) ? videoReferencesOrProgress : undefined;
@@ -133,16 +135,17 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     if (gemini && gemini !== "edit" && config.videoEditing) config = { ...config, videoEditing: false };
     const videoTranslation = isSeedAudioVideoTranslation(model, videoChannelProtocol(config, model));
     const metadata = modelMetadataForConfig(config, model);
+    const configured = configuredVideoContract(metadata);
     const motionTransfer = metadata?.generation_contract?.mode === "motion_transfer";
     if (motionTransfer && config.videoEditing) config = { ...config, videoEditing: false };
-    const promptless = gemini === "upscale" || videoTranslation || motionTransfer;
+    const promptless = gemini === "upscale" || videoTranslation || motionTransfer || Boolean(configured && !configured.bindings?.prompt);
     if (promptless) prompt = "";
     const systemPrompt = promptless ? "" : (config.systemPrompts.video || config.systemPrompt).trim();
     const key = modelKey(model);
     const flash = SEEDANCE_25_FLASH.test(key);
     let createOptions = normalizeVideoTaskCreateOptions(options);
     if (flash && createOptions.draftTaskId) createOptions = { ...createOptions, draftTaskId: undefined };
-    const draft = !motionTransfer && !flash && !createOptions.draftTaskId && config.videoMode === "draft" && (key === "apimart-zoe" || key.includes("seedance-2-5") || key.includes("seedance2-5") || key.includes("sd2-5"));
+    const draft = !configured && !motionTransfer && !flash && !createOptions.draftTaskId && config.videoMode === "draft" && (key === "apimart-zoe" || key.includes("seedance-2-5") || key.includes("seedance2-5") || key.includes("sd2-5"));
     if (config.videoMode === "draft" && !draft) config = { ...config, videoMode: "std" };
     const draftBody = createOptions.draftTaskId
         ? { model, draft_task_id: createOptions.draftTaskId, resolution_name: "1080p", seconds: config.videoSeconds, video_watermark: boolConfig(config.videoWatermark, false) }
@@ -151,25 +154,31 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     const translation = await findParameterTranslation({...config,model});
     if (videoTranslation && (translation || createOptions.draftTaskId)) throw new VideoRequestError("视频翻译使用原视频及目标语言，请关闭自定义参数转译并从原片发起任务");
     if (motionTransfer && (!usesAccountProxy(config) || translation || createOptions.draftTaskId)) throw new VideoRequestError("动作迁移需要使用已配置规则的 Fal 渠道，并从角色图与驱动视频发起任务");
+    if (configured && (config.channelMode !== "remote" || videoChannelProtocol(config, model) !== "fal" || translation || createOptions.draftTaskId)) throw new VideoRequestError("请选择已配置视频规则的 Fal 云端渠道，并关闭参数转译和样片模式");
     if (translation && gemini) throw new VideoRequestError("此Gemini端点使用已审核的官方适配，请移除此模型的自定义参数转译后重试");
     const modelError = channelModelIdError(videoChannelProtocol(config, model), model);
     if (!translation && modelError) throw new VideoRequestError(modelError);
-    if (config.videoEditing && !videoTranslation && !supportsVideoEditing(model, videoChannelProtocol(config, model))) throw new VideoRequestError("此模型未适配视频编辑，请选择编辑列表中的模型");
+    if (config.videoEditing && !configured && !videoTranslation && !supportsVideoEditing(model, videoChannelProtocol(config, model))) throw new VideoRequestError("此模型未适配视频编辑，请选择编辑列表中的模型");
     const selected = draftBody ? normalizeVideoReferenceInput([]) : selectVideoReferenceMode(config, normalizeVideoReferenceInput(references), false);
     if (videoTranslation || motionTransfer) {
         const error = motionTransfer ? motionTransferInputError(selected) : seedAudioTranslationInputError(config.videoTargetLanguage, selected);
         if (error) throw new VideoRequestError(error);
     }
+    if (configured && videoNeedsSource(configured) && !selected.sourceVideo) throw new VideoRequestError("请选择一段原视频");
+    if (configured?.bindings?.prompt?.required && !prompt.trim()) throw new VideoRequestError("请输入视频提示词");
     const [videos, audios] = await Promise.all([
         Promise.all(selected.videoReferences.map(async (reference) => {
             const url = await resolveMediaUrl(reference.storageKey, reference.url);
             const metadata = await readMediaMetadata(url, "video").catch((error: unknown) => {
-                if ((!videoTranslation && !motionTransfer) || !usesAccountProxy(config)) throw error;
+                if ((!configured && !videoTranslation && !motionTransfer) || !usesAccountProxy(config)) throw error;
                 return {}; // The proxy still verifies the source file before charging.
             });
             return { ...reference, ...metadata };
         })),
-        Promise.all(selected.audioReferences.map(async (reference) => ({ ...reference, ...await readMediaMetadata(await resolveMediaUrl(reference.storageKey, reference.url), "audio") }))),
+        Promise.all(selected.audioReferences.map(async (reference) => ({ ...reference, ...await readMediaMetadata(await resolveMediaUrl(reference.storageKey, reference.url), "audio").catch((error: unknown) => {
+            if (!configured || !usesAccountProxy(config)) throw error;
+            return {};
+        }) }))),
     ]);
     const input = draftBody ? selected : selectVideoReferenceMode(config, { ...selected, videoReferences: videos, audioReferences: audios });
     if (videoTranslation) {
@@ -180,7 +189,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         const error = geminiVideoInputError(gemini, config, input, gemini === "reference-to-video" ? geminiReferencePrompt(finalPrompt) : finalPrompt);
         if (error) throw new VideoRequestError(error);
         if (geminiVideoUsesSourceDuration(model)) config = { ...config, videoSeconds: String(Math.ceil(input.videoReferences[0].durationMs! / 1000)) };
-    } else if (config.videoEditing || supportsVideoEditing(model, videoChannelProtocol(config, model))) {
+    } else if (!configured && (config.videoEditing || supportsVideoEditing(model, videoChannelProtocol(config, model)))) {
         const editError = videoEditingInputError(input, model);
         if (editError) throw new VideoRequestError(editError);
         config = { ...config, videoSeconds: String(Math.ceil(input.videoReferences[0].durationMs! / 1000)) };
@@ -246,7 +255,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     }
 }
 
-async function createTranslatedVideoTask(config: AiConfig, match: MatchedTranslation, prompt: string, references: Required<VideoReferenceInput>, options: VideoTaskCreateOptions, onProgress?: VideoProgressHandler): Promise<CreatedVideoGenerationTask> {
+async function createTranslatedVideoTask(config: AiConfig, match: MatchedTranslation, prompt: string, references: NormalizedVideoReferenceInput, options: VideoTaskCreateOptions, onProgress?: VideoProgressHandler): Promise<CreatedVideoGenerationTask> {
     const imageURL = async (image: ReferenceImage) => publicHttpUrl(image.url) || publicHttpUrl(image.dataUrl) || imageToDataUrl(image);
     const mediaURL = async (media: ReferenceAudio) => translationMediaAddress(await resolveMediaUrl(media.storageKey, media.url));
     const input: TranslationInput = {
@@ -474,7 +483,7 @@ async function fetchVideoContent(config: AiConfig, model: string, taskId: string
     throw new VideoRequestError(`视频内容下载失败：新路由 HTTP ${primary.status} @ ${primaryUrl}；旧路由 HTTP ${legacy.status} @ ${legacyUrl}`, task);
 }
 
-async function createGrok2APIVideoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function createGrok2APIVideoRequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     const body: Record<string, unknown> = {
         model,
         prompt,
@@ -491,7 +500,7 @@ async function createGrok2APIVideoRequestBody(config: AiConfig, model: string, p
     return body;
 }
 
-async function createAgnesVideoV25RequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function createAgnesVideoV25RequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     const hasFrames = Boolean(input.firstFrame || input.lastFrame);
     const hasReferences = Boolean(input.references.length || input.videoReferences.length || input.audioReferences.length);
     if (hasFrames && hasReferences) throw new VideoRequestError("Agnes Video 2.5 的首尾帧不能和普通参考素材同时使用");
@@ -516,7 +525,7 @@ async function createAgnesVideoV25RequestBody(config: AiConfig, model: string, p
     return body;
 }
 
-async function create88APIVideoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function create88APIVideoRequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     const [images, videos, audios, firstFrame, lastFrame] = await Promise.all([
         Promise.all(input.references.map(referenceTo88APIUrl)),
         Promise.all(input.videoReferences.map(referenceTo88APIUrl)),
@@ -556,7 +565,35 @@ async function create88APIVideoRequestBody(config: AiConfig, model: string, prom
     return body;
 }
 
-async function createVideoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function createVideoRequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
+    const configured = configuredVideoContract(modelMetadataForConfig(config, model));
+    if (configured) {
+        const { autoDLReferenceURL } = await import("./direct-ai");
+        const mediaURL = (reference: ReferenceImage | ReferenceVideo | ReferenceAudio) => autoDLReferenceURL(reference, "Fal 视频", true);
+        const body = new FormData();
+        const fields = configured.bindings || {};
+        body.set("model", model);
+        if (fields.prompt && prompt.trim()) body.set("prompt", prompt);
+        const resolution = configuredVideoResolution(configured, config.vquality);
+        if (resolution) body.set("resolution_name", resolution);
+        const duration = configuredVideoDuration(configured, config.videoSeconds);
+        if (duration) body.set("seconds", duration);
+        if (fields.ratio || fields.size) body.set("size", config.size);
+        if (fields.audio) body.set("video_generate_audio", String(boolConfig(config.videoGenerateAudio, false)));
+        if (fields.keep_audio && config.videoKeepAudio !== undefined) body.set("keep_audio", String(config.videoKeepAudio));
+        if (fields.negative_prompt && config.videoNegativePrompt) body.set("negative_prompt", config.videoNegativePrompt);
+        const [images, videos, audios, source] = await Promise.all([
+            Promise.all(input.references.map(mediaURL)),
+            Promise.all(input.videoReferences.map(mediaURL)),
+            Promise.all(input.audioReferences.map(mediaURL)),
+            input.sourceVideo && videoNeedsSource(configured) ? mediaURL(input.sourceVideo) : null,
+        ]);
+        if (source) body.set("source_video", source);
+        images.forEach((value) => body.append("input_reference[]", value));
+        videos.forEach((value) => body.append("video_reference[]", value));
+        audios.forEach((value) => body.append("audio_reference[]", value));
+        return body;
+    }
     if (modelMetadataForConfig(config, model)?.generation_contract?.mode === "motion_transfer") {
         const { autoDLReferenceURL } = await import("./direct-ai");
         const [image, video] = await Promise.all([
@@ -722,7 +759,7 @@ async function createVideoRequestBody(config: AiConfig, model: string, prompt: s
     return body;
 }
 
-async function createArkSeedanceVideoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function createArkSeedanceVideoRequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     const [images, firstFrame, lastFrame] = await Promise.all([
         Promise.all(input.references.map(imageToAgnesReference)),
         input.firstFrame ? imageToAgnesReference(input.firstFrame) : "",
@@ -754,7 +791,7 @@ async function createArkSeedanceVideoRequestBody(config: AiConfig, model: string
     };
 }
 
-async function createMiniMaxH3VideoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function createMiniMaxH3VideoRequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     const hasFrames = Boolean(input.firstFrame || input.lastFrame);
     const hasReferences = Boolean(input.references.length || input.videoReferences.length || input.audioReferences.length);
     if (hasFrames && hasReferences) throw new VideoRequestError("MiniMax-H3 首尾帧不能与参考图片、视频或音频同时使用");
@@ -796,7 +833,7 @@ async function miniMaxReferenceValue(value: Promise<string | File>) {
     return typeof reference === "string" ? reference : readFileAsDataUrl(reference);
 }
 
-async function createCogVideoX3RequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function createCogVideoX3RequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     if (input.videoReferences.length || input.audioReferences.length) throw new VideoRequestError("CogVideoX-3 不支持参考视频或参考音频");
     const frames = [input.firstFrame, input.lastFrame].filter((frame): frame is ReferenceImage => Boolean(frame));
     const references = (frames.length ? frames : input.references).slice(0, 2);
@@ -947,9 +984,9 @@ function normalizeKlingV26AspectRatio(value: string) {
     return "16:9";
 }
 
-function normalizeVideoReferenceInput(input: ReferenceImage[] | VideoReferenceInput): Required<VideoReferenceInput> {
+function normalizeVideoReferenceInput(input: ReferenceImage[] | VideoReferenceInput): NormalizedVideoReferenceInput {
     if (Array.isArray(input)) return { references: input, videoReferences: [], audioReferences: [], firstFrame: null, lastFrame: null };
-    return { references: input.references || [], videoReferences: input.videoReferences || [], audioReferences: input.audioReferences || [], firstFrame: input.firstFrame || null, lastFrame: input.lastFrame || null };
+    return { references: input.references || [], videoReferences: input.videoReferences || [], audioReferences: input.audioReferences || [], firstFrame: input.firstFrame || null, lastFrame: input.lastFrame || null, sourceVideo: input.sourceVideo };
 }
 
 async function imageReferenceToFile(image: ReferenceImage) {
@@ -1119,7 +1156,7 @@ function unwrapVideoResponseForConfig(config: AiConfig, model: string, payload: 
     return unwrapVideoResponse(payload);
 }
 
-async function createGeminiVeoRequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+async function createGeminiVeoRequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     if (input.videoReferences.length) throw new VideoRequestError("Gemini Veo 不支持普通参考视频，请移除后重试");
     if (input.audioReferences.length) throw new VideoRequestError("Gemini Veo 不支持参考音频，请移除后重试");
     if (input.lastFrame && !input.firstFrame) throw new VideoRequestError("请先添加首帧图片");

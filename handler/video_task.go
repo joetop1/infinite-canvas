@@ -97,8 +97,13 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 	seedTranslation := service.IsSeedAudioVideoTranslation(modelPath)
 	policy := channel.VideoPolicies[modelPath]
 	motionTransfer := policy.Mode == model.VideoPolicyModeMotionTransfer
+	splitVideo := service.IsSplitVideoPolicyMode(policy.Mode)
 	if motionTransfer && modelPath != modelName {
 		Fail(w, "动作迁移请使用完整模型端点，移除模型参数覆写")
+		return
+	}
+	if splitVideo && modelPath != modelName {
+		Fail(w, "请使用完整视频模型端点，移除模型参数覆写")
 		return
 	}
 	if seedTranslation && (!service.IsSeedAudioVideoTranslation(modelName) || !service.IsFalChannel(channel) || strings.TrimSpace(channel.ParameterTranslation) != "") {
@@ -148,7 +153,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestURL := service.BuildModelChannelURL(channel, upstreamPath)
-	if userChannelID == "" && !seedTranslation && !motionTransfer {
+	if userChannelID == "" && !seedTranslation && !motionTransfer && !splitVideo {
 		billingQuote, err = service.PrepareVideoBilling(r.Context(), channel, modelName, billingResolution, billingSeconds, body)
 		if err != nil {
 			FailError(w, err)
@@ -170,6 +175,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 	seconds, size := readVideoRequestOptions(body, contentType)
 	var source *service.SeedAudioTranslationSource
 	var motion *service.MotionVideoSource
+	var splitMedia *service.SplitVideoPolicyMedia
 	var preflight func(context.Context) (service.VideoGenerationPreflight, error)
 	if seedTranslation {
 		defer func() {
@@ -206,6 +212,31 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			}
 			return prepared, err
 		}
+	} else if splitVideo {
+		defer func() {
+			if splitMedia != nil {
+				splitMedia.Close()
+			}
+		}()
+		preflight = func(ctx context.Context) (prepared service.VideoGenerationPreflight, err error) {
+			splitMedia, err = service.PrepareSplitVideoPolicyMedia(ctx, channel, modelName, body)
+			if err != nil {
+				return prepared, err
+			}
+			prepared.Seconds = seconds
+			if userChannelID == "" {
+				var outputSeconds float64
+				prepared.VideoBillingQuote, outputSeconds, err = service.PrepareSplitVideoBilling(ctx, channel, modelName, body, splitMedia.SourceSeconds, splitMedia.InputVideoSeconds)
+				if err != nil {
+					return prepared, err
+				}
+				logContext.Credits = prepared.Credits
+				if policy.Mode == model.VideoPolicyModeEditVideo {
+					prepared.Seconds = strconv.FormatFloat(outputSeconds, 'f', -1, 64)
+				}
+			}
+			return prepared, nil
+		}
 	}
 	task, created, err := service.SubmitVideoGeneration(r.Context(), service.VideoGenerationInput{
 		UserID: user.ID, UserDisplayName: firstNonEmpty(user.DisplayName, user.Username), Model: modelName,
@@ -213,7 +244,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 		Source: readVideoTaskSource(r), SourceID: readVideoTaskSourceID(r), ClientTaskID: clientTaskID,
 		Fingerprint: hex.EncodeToString(fingerprint[:]), Seconds: seconds, Size: size, Preflight: preflight,
 		RequestBody: logContext.RequestBody, BillingPath: upstreamPath, Credits: credits,
-		VerifyConfiguredMedia: policy.Images != nil || policy.Videos != nil || policy.Audios != nil,
+		VerifyConfiguredMedia: splitVideo || policy.Images != nil || policy.Videos != nil || policy.Audios != nil,
 		BillingRule:           billingQuote.BillingRule, BillingMode: billingQuote.BillingMode, BillingMultiplier: billingQuote.BillingMultiplier, BillingChannelFingerprint: billingQuote.BillingChannelFingerprint,
 	}, func(ctx context.Context) (service.VideoSubmission, error) {
 		siteHosts := []string{r.Host, r.Header.Get("X-Forwarded-Host")}
@@ -228,6 +259,9 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			stagedBody, err = source.Stage(ctx, channel)
 		} else if motion != nil {
 			stagedBody, err = motion.Stage(ctx, channel)
+		} else if splitMedia != nil {
+			stagedBody, err = splitMedia.Stage(ctx, channel)
+			splitMedia.Close()
 		} else {
 			stagedBody, err = service.StageFalEditMedia(ctx, channel, modelName, siteHosts, body)
 		}
@@ -244,7 +278,7 @@ func proxyAIVideoTaskRequest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		logContext.RequestBody = summarizeAIRequest(body, contentType)
-		if motion == nil {
+		if motion == nil && splitMedia == nil {
 			if err := service.CheckMediaContractAccess(ctx, channel, modelName, body); err != nil {
 				saveAIProxyLog(logContext, 0, "", err.Error())
 				return service.VideoSubmission{Rejected: true, Error: err.Error(), ErrorDetail: err.Error()}, nil

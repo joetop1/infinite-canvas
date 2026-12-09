@@ -3,7 +3,7 @@ import { imageToDataUrl } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
-import type { VideoReferenceInput } from "@/services/api/video";
+import type { NormalizedVideoReferenceInput } from "@/services/api/video";
 
 export function openRouterAspectRatio(size: string) {
     if (/^\d+:\d+$/.test(size)) return size;
@@ -27,7 +27,7 @@ export async function openRouterImageBody(config: AiConfig, prompt: string, refe
     return { model: config.model, prompt, n: count, ...(aspect_ratio ? { aspect_ratio } : {}), ...(metadata?.supported_parameters?.quality ? { quality: config.quality } : {}), ...(references.length ? { input_references: await Promise.all(references.map(async (reference) => ({ type: "image_url", image_url: { url: await imageToDataUrl(reference) } }))) } : {}) };
 }
 
-export async function openRouterVideoBodyFromInput(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
+export async function openRouterVideoBodyFromInput(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
     const metadata = modelMetadataForConfig(config, model);
     const duration = Number(config.videoSeconds);
     if (!Number.isInteger(duration) || duration <= 0) throw new Error("OpenRouter 视频时长必须是正整数秒");

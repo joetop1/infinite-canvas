@@ -70,6 +70,9 @@ export function modelFunction(id: string, category: ModelFacetCategory, metadata
     }
     if (category === "video") {
         if (contract?.mode === "motion_transfer" || operation === "motion-control") return "动作迁移";
+        if (contract?.mode === "reference_video") return "参考生视频";
+        if (contract?.mode === "edit_video") return "视频编辑";
+        if (contract?.mode === "extend_video") return "视频延长";
         if (isSeedAudioVideoTranslation(path)) return "视频翻译";
         const geminiOperation = geminiVideoOperation(path);
         if (geminiOperation) return geminiVideoLabels[geminiOperation];

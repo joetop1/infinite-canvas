@@ -24,6 +24,7 @@ type OfficialPriceRow struct {
 	Resolution              string   `json:"resolution"`
 	USD                     *float64 `json:"usd,omitempty"`
 	InputImageUSD           *float64 `json:"inputImageUsd,omitempty"`
+	InputVideoUSDPerSecond  *float64 `json:"inputVideoUsdPerSecond,omitempty"`
 	BillingRule             string   `json:"billingRule,omitempty"`
 	BillingMode             string   `json:"billingMode,omitempty"`
 	PrechargeBasis          string   `json:"prechargeBasis,omitempty"`

@@ -11,8 +11,8 @@ import {
     type AdminModelChannel, type AdminModelCost,
 } from "@/services/api/admin";
 import {
-    activePriceRow, billingRuleOptionsForModel, changeModelBillingRule, configureImagePricing,
-    modelBillingRule, modelPricingError, priceUnit, usesPriceTiers,
+    activePriceRow, billingRuleOptionsForModel, changeModelBillingRule, configureImagePricing, defaultSplitVideoMultiplier,
+    modelBillingRule, modelPricingError, priceUnit, splitVideoPricingError, usesPriceTiers,
 } from "../pricing-rules";
 import { hasModelPriceResolution, priceResolutionKey, priceResolutionLabel } from "../official-price-sync";
 import { ImagePricingSettings } from "./image-pricing-settings";
@@ -64,14 +64,16 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
     const officialTasks = (contract?.bindings?.task?.values ?? []).filter((value): value is string => typeof value === "string");
     const selectableUpscale = [...new Set([...officialResolutions, ...(upscale?.resolutions ?? [])])].map((value) => ({ label: value, value }));
     const rule = modelBillingRule(rates, model);
+    const routeVideoPolicy = channel?.videoPolicies?.[model];
+    const splitVideo = routeVideoPolicy?.officialPricing.kind === "fal_split_seconds";
     const imageActual = rule === "fal_actual_image";
     const allowsImageActual = !upscale && (Boolean(imageInput) || allowsImageInput && contract?.status === "ready" && contract.capability === "image");
     const regularPrice = rates.filter((rate) => !rate.resolution).at(-1);
     const tiers = rates.filter((rate) => rate.resolution && (!upscale || (rule === "per_image" && upscale.resolutions.some((resolution) => priceResolutionKey(resolution) === priceResolutionKey(rate.resolution)))));
     const hasTiers = !workflow && !row.motion && usesPriceTiers(rule, capability === "video");
-    const policyResolutions = upscale && rule === "per_image" ? upscale.resolutions : imageActual && imageInput ? imageInput.resolutions : undefined;
+    const policyResolutions = splitVideo ? routeVideoPolicy.officialPricing.resolutions : upscale && rule === "per_image" ? upscale.resolutions : imageActual && imageInput ? imageInput.resolutions : undefined;
     const priceOptions = policyResolutions
-        ? policyResolutions.map((value) => ({ label: value, value: priceResolutionKey(value) }))
+        ? policyResolutions.map((value) => ({ label: splitVideo ? priceResolutionLabel(value) : value, value: priceResolutionKey(value) }))
         : pricesForRule(rule);
     const actualPrice = regularPrice?.billingMode === "fal_actual" ? regularPrice : rates.find((rate) => rate.billingMode === "fal_actual");
     const defaultActive = activePriceRow(rates, model, "", row.motion);
@@ -133,7 +135,7 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                 nextRates = rates.filter((rate) => rate.resolution);
             }
         }
-        const pricingError = modelPricingError(nextRates, () => row.motion);
+        const pricingError = modelPricingError(nextRates, () => row.motion) || splitVideoPricingError(nextRates, model, routeVideoPolicy);
         if (pricingError) {
             setTab("pricing");
             setError(pricingError);
@@ -241,10 +243,10 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
             key: "pricing", label: "价格与计费", children: (
                 <Flex vertical gap={14}>
                     {!workflow && <label className="flex flex-wrap items-center gap-3">计费模板
-                        <Select<AdminBillingRule | ""> aria-label="计费模板" className="min-w-52" value={rule || ""} options={billingRuleOptionsForModel(model, row.channels.some(({ index }) => Boolean(channels[index]?.videoPolicies?.[model])), imagePricing, rule, allowsImageActual).map((option) => ({ ...option, disabled: option.disabled || Boolean(upscale && !["per_request", "per_image"].includes(option.value)) }))} onChange={(value) => {
+                        {splitVideo ? <Typography.Text>输入与输出分开预扣 · 官方实际账单</Typography.Text> : <Select<AdminBillingRule | ""> aria-label="计费模板" className="min-w-52" value={rule || ""} options={billingRuleOptionsForModel(model, row.channels.some(({ index }) => Boolean(channels[index]?.videoPolicies?.[model])), imagePricing, rule, allowsImageActual).map((option) => ({ ...option, disabled: option.disabled || Boolean(upscale && !["per_request", "per_image"].includes(option.value)) }))} onChange={(value) => {
                             if (isImagePricingRule(value)) setPricingTemplate(value);
                             else setRates(changeModelBillingRule(rates, model, value, row.motion));
-                        }} />
+                        }} />}
                     </label>}
                     {isImagePricingRule(rule) ? (
                         <Button onClick={() => setPricingTemplate(rule)} className="self-start">配置像素档位</Button>
@@ -252,10 +254,10 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                         <>
                             <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,.85fr)_32px] items-center gap-2 text-xs">
                                 <Typography.Text type="secondary">档位</Typography.Text>
-                                <Typography.Text type="secondary">{priceUnit(rule, capability === "video")}</Typography.Text>
-                                <Typography.Text type="secondary">{rule === "per_second_plus_input_image" || hasLegacyFee ? "输入图费 / 张" : ""}</Typography.Text>
+                                <Typography.Text type="secondary">{splitVideo ? "点 / 输出视频秒" : priceUnit(rule, capability === "video")}</Typography.Text>
+                                <Typography.Text type="secondary">{splitVideo ? "点 / 输入视频秒" : rule === "per_second_plus_input_image" || hasLegacyFee ? "输入图费 / 张" : ""}</Typography.Text>
                                 <span />
-                                {(!upscale || rule !== "per_image") && <>
+                                {!splitVideo && (!upscale || rule !== "per_image") && <>
                                     <Typography.Text>{upscale?.defaultResolution || (imageActual ? "默认预扣" : "默认价")}</Typography.Text>
                                     <InputNumber aria-label="默认单价" className="!w-full" value={regularPrice?.credits ?? 0} disabled={!defaultActive} min={0} precision={2} onChange={(value) => updatePrice("", { credits: value ?? 0 })} />
                                     {(rule === "per_second_plus_input_image" || hasLegacyFee) ? <InputNumber aria-label="默认输入图费" className="!w-full" value={regularPrice?.inputImageCredits} min={0} precision={2} disabled={!defaultActive} onChange={(value) => updatePrice("", { inputImageCredits: value ?? 0 })} /> : <span />}
@@ -267,8 +269,8 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                                     return (
                                         <div className="contents" key={`${resolution}:${index}`}>
                                             <Select aria-label={`档位 ${index + 1}`} disabled={!active} value={priceResolutionKey(resolution)} labelRender={({ label, value }) => label ?? priceResolutionLabel(String(value))} options={priceOptions.map((option) => ({ ...option, disabled: option.value !== priceResolutionKey(resolution) && hasModelPriceResolution(rates, model, option.value) }))} onChange={(value) => updatePrice(resolution, { resolution: value })} />
-                                            <InputNumber aria-label={`${resolution} 单价`} className="!w-full" value={rate.credits} disabled={!active} min={0} precision={2} onChange={(value) => updatePrice(resolution, { credits: value ?? 0 })} />
-                                            {(rule === "per_second_plus_input_image" || hasLegacyFee) ? <InputNumber aria-label={`${resolution} 输入图费`} className="!w-full" value={rate.inputImageCredits} min={0} precision={2} disabled={!active} onChange={(value) => updatePrice(resolution, { inputImageCredits: value ?? 0 })} /> : <span />}
+                                            <InputNumber aria-label={`${resolution} ${splitVideo ? "输出视频秒价" : "单价"}`} className="!w-full" value={rate.credits} disabled={!active} min={0} precision={2} onChange={(value) => updatePrice(resolution, { credits: value ?? 0 })} />
+                                            {splitVideo ? <InputNumber aria-label={`${resolution} 输入视频秒价`} className="!w-full" value={rate.inputVideoCreditsPerSecond} min={0} precision={2} disabled={!active} onChange={(value) => updatePrice(resolution, { inputVideoCreditsPerSecond: value ?? 0 })} /> : (rule === "per_second_plus_input_image" || hasLegacyFee) ? <InputNumber aria-label={`${resolution} 输入图费`} className="!w-full" value={rate.inputImageCredits} min={0} precision={2} disabled={!active} onChange={(value) => updatePrice(resolution, { inputImageCredits: value ?? 0 })} /> : <span />}
                                             <Button aria-label={`删除 ${resolution} 价格档`} type="text" danger icon={<DeleteOutlined />} onClick={() => setRates(rates.filter((item) => item !== rate))} />
                                         </div>
                                     );
@@ -280,8 +282,8 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                     )}
                     {(actualPrice || rule === "fal_actual" || rule === "fal_actual_source_video" || imageActual) && (
                         <label className="flex flex-wrap items-center gap-3">官方账单独立倍率
-                            <InputNumber aria-label="官方账单独立倍率" min={0.0001} max={1000} precision={4} value={actualPrice?.billingMultiplier ?? (imageActual ? 1.5 : undefined)} onChange={(value) => setRates(rates.map((rate) => ({ ...rate, billingMultiplier: value ?? (imageActual ? 1.5 : undefined) })))} />
-                            <Typography.Text type="secondary">{imageActual ? "提交时按次预扣。Fal 账单到达后自动结算，多退少补。" : "单价用于预扣，最终按完整官方账单结算"}</Typography.Text>
+                            <InputNumber aria-label="官方账单独立倍率" min={0.0001} max={1000} precision={4} value={actualPrice?.billingMultiplier ?? (splitVideo ? defaultSplitVideoMultiplier : imageActual ? 1.5 : undefined)} onChange={(value) => setRates(rates.map((rate) => ({ ...rate, billingMultiplier: value ?? (splitVideo ? defaultSplitVideoMultiplier : imageActual ? 1.5 : undefined) })))} />
+                            <Typography.Text type="secondary">{splitVideo ? "两种秒价均用于预扣，最终按 Fal 实际账单乘以独立倍率结算。" : imageActual ? "提交时按次预扣。Fal 账单到达后自动结算，多退少补。" : "单价用于预扣，最终按完整官方账单结算"}</Typography.Text>
                         </label>
                     )}
                 </Flex>

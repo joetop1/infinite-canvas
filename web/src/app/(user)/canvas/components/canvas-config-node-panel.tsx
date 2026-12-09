@@ -1,8 +1,8 @@
 "use client";
 
-import { motionTransferInputError } from "@/lib/media-contract";
+import { configuredVideoContract, configuredVideoDuration, configuredVideoInputDurations, configuredVideoResolution, mediaContractReferenceError, motionTransferInputError, videoNeedsSource } from "@/lib/media-contract";
 import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/lib/seed-audio-video-translation";
-import type { NodeGenerationContext } from "./canvas-node-generation";
+import { configuredCanvasVideoInput, type NodeGenerationContext } from "./canvas-node-generation";
 import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 import { imageUpscaleContract, imageUpscaleResolution } from "@/lib/image-model-capabilities";
 import { nativeImageContract, nativeImageFieldValue, nativeImageInputError } from "@/lib/native-image";
@@ -56,35 +56,42 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const nativeActualBilling = nativeRate?.billingRule === "fal_actual_image";
     const nativeInput = nativeImage ? readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "", false, true) : undefined;
     const nativeError = nativeImage && nativeInput ? nativeImageInputError(nativeImage, { prompt: nativeInput.prompt, imageCount: nativeInput.referenceImages.length, videos: nativeInput.referenceVideos, task: config.imageTask }) : "";
-    const videoPolicy = mode === "video" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model)?.generation_contract : undefined;
+    const videoMetadata = mode === "video" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model) : undefined;
+    const videoPolicy = videoMetadata?.generation_contract;
+    const configuredVideo = configuredVideoContract(videoMetadata);
+    const configuredContext = configuredVideo ? readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "", false, true) : undefined;
+    const configuredInput = configuredVideo && configuredContext ? configuredCanvasVideoInput(configuredVideo, configuredContext, node.metadata?.videoSourceNodeId) : undefined;
+    const configuredError = configuredInput ? mediaContractReferenceError(videoMetadata, configuredInput) || (configuredVideo?.bindings?.prompt?.required && !configuredContext?.prompt.trim() ? "请输入视频提示词" : "") : "";
     const motionTransfer = videoPolicy?.mode === "motion_transfer";
     const motionInput = motionTransfer ? readVideoBillingInput("", true) : undefined;
     const motionError = motionInput ? motionTransferInputError({ ...motionInput, references: motionInput.referenceImages, videoReferences: motionInput.referenceVideos, audioReferences: motionInput.referenceAudios }) : "";
     const sourceVideos = motionInput?.referenceVideos ?? (videoTranslation ? readVideoBillingInput("").referenceVideos : undefined);
-    const sourceDurationMs = sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
+    const sourceDurationMs = configuredInput ? configuredInput.sourceVideo?.durationMs : sourceVideos?.length === 1 ? sourceVideos[0].durationMs : undefined;
+    const videoResolution = configuredVideo ? configuredVideoResolution(configuredVideo, config.vquality) : config.vquality;
     const credits = requestCreditCost({
         channelMode: config.channelMode,
         modelCosts,
         model: config.model,
-        resolution: mode === "video" ? config.vquality : undefined,
+        resolution: mode === "video" ? videoResolution : undefined,
         imageResolution: mode === "image" ? nativeResolution || imageUpscaleResolution(imageMetadata, config.quality) || imageCreditResolution(config) : undefined,
         imageUpscaleMaxInputs: imageUpscale ? imageUpscale.maxReferences ?? 1 : undefined,
         count: mode === "image" ? imageUpscale ? inputSummary.imageCount : count : 1,
         requestCount: mode === "image" && !imageUpscale && !nativeImage ? count : 1,
-        seconds: mode === "video" ? config.videoSeconds : undefined,
+        seconds: mode === "video" ? configuredVideo ? configuredVideoDuration(configuredVideo, config.videoSeconds) : config.videoSeconds : undefined,
         sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
+        inputVideoDurationsMs: configuredInput ? configuredVideoInputDurations(configuredInput.sourceVideo, configuredInput.videoReferences) : undefined,
         videoPolicy,
         inputVideoCount: videoPolicy?.mediaLimits?.videos ? readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "").referenceVideos.length : undefined,
         inputImageCount: Number(inputSummary.imageCount > 0 || Boolean(node.metadata?.firstFrameNodeId)),
         templateInputImageCount: () => estimateCanvasVideoInputImages({ ...config, videoReferenceMode: node.metadata?.videoReferenceMode }, readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "")),
     });
-    const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, config.model, config.vquality, motionTransfer) : undefined;
+    const billingRate = mode === "video" && !node.metadata?.workflowRef && config.channelMode === "remote" ? modelCreditRate(modelCosts, config.model, videoResolution, motionTransfer) : undefined;
     const actualBilling = billingRate?.billingMode === "fal_actual";
     const sourceBilling = billingRate?.billingRule === "fal_actual_source_video";
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
-    const canGenerate = nativeImage ? !nativeError : imageUpscale ? inputSummary.imageCount > 0 && inputSummary.imageCount <= (imageUpscale.maxReferences || 1) : motionTransfer ? !motionError : videoTranslation ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage) : (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
+    const canGenerate = configuredVideo ? !configuredError : nativeImage ? !nativeError : imageUpscale ? inputSummary.imageCount > 0 && inputSummary.imageCount <= (imageUpscale.maxReferences || 1) : motionTransfer ? !motionError : videoTranslation ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage) : (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
     const falTextVideoBlocked = mode === "video" && !node.metadata?.workflowRef && inputSummary.imageCount > 0 && isFalTextToVideoModel(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }));
 
     return (
@@ -143,7 +150,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                 {motionTransfer ? <><InputChip label="角色图" value={`${motionInput?.referenceImages.length ?? 0} 张`} style={chipStyle} /><InputChip label="驱动视频" value={`${sourceVideos?.length ?? 0} 段`} style={chipStyle} /></> : videoTranslation ? <InputChip label="原视频" value={`${sourceVideos?.length || 0} 个`} style={chipStyle} /> : <>
                 <InputChip label="提示词" value={`${inputSummary.textCount} 个`} style={chipStyle} />
                 <InputChip label="参考图" value={`${inputSummary.imageCount} 张`} style={chipStyle} />
-                <InputChip label="参考视频" value={`${inputSummary.videoCount} 个`} style={chipStyle} />
+                {videoNeedsSource(configuredVideo) && <InputChip label="原视频" value={configuredInput?.sourceVideo ? "已选择" : "待选择"} style={chipStyle} />}
+                <InputChip label="参考视频" value={`${configuredInput?.videoReferences.length ?? inputSummary.videoCount} 个`} style={chipStyle} />
                 <InputChip label="参考音频" value={`${inputSummary.audioCount} 个`} style={chipStyle} />
                 <button type="button" className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px]" style={chipStyle} onMouseDown={(event) => event.stopPropagation()} onClick={onComposerToggle}>
                     <Settings2 className="size-3.5" />
@@ -182,9 +190,10 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                 </span>
             </Button>
             {nativeError && <div className="mt-1 text-[11px] opacity-70">{nativeError}</div>}
+            {configuredError && <div className="mt-1 text-[11px] opacity-70">{configuredError}</div>}
             {nativeActualBilling && <div className="mt-1 text-[11px] opacity-70">按 Fal 实际账单 × {nativeRate.billingMultiplier ?? 1.5} 结算，多退少补。</div>}
             {imagePricing && !node.metadata?.workflowRef ? <div className="mt-1 text-[11px] opacity-70">{imagePricingSummary(imagePricing)}</div> : null}
-            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
+            {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{configuredVideo ? credits === null ? "输入与输出分项预扣，以服务端核验时长后计算为准" : "输入与输出分项预扣估算" : sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {motionError ? <div className="mt-1 text-xs opacity-70">{motionError}</div> : null}
             {falTextVideoBlocked ? <div className="mt-1 text-xs text-red-500">当前文生视频模型不支持参考图，已阻止生成；请改选图生视频或参考图生视频模型。</div> : null}
         </div>

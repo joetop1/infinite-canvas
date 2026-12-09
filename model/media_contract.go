@@ -22,6 +22,7 @@ type MediaContract struct {
 	MediaLimits                 map[string]VideoPolicyMediaLimits `json:"mediaLimits,omitempty"`
 	AutoOutputSeconds           float64                           `json:"autoOutputSeconds,omitempty"`
 	VideoInputMultiplier        float64                           `json:"videoInputMultiplier,omitempty"`
+	VideoTotalSeconds           float64                           `json:"videoTotalSeconds,omitempty"`
 	Mode                        string                            `json:"mode,omitempty"`
 	PrechargeBasis              string                            `json:"prechargeBasis,omitempty"`
 	OutputDurationOffsetSeconds float64                           `json:"outputDurationOffsetSeconds,omitempty"`

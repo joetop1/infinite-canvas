@@ -5,7 +5,7 @@ import { Alert, App, Button, Form, InputNumber, Modal, Select, Space, Table, Tag
 import { RefreshCw } from "lucide-react";
 import { fetchChannelPrices, type AdminModelChannel, type AdminModelCost, type AdminSettings, type OfficialPriceRow } from "@/services/api/admin";
 import { useUserStore } from "@/stores/use-user-store";
-import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, currentModelRate, priceCredits, priceResolutionLabel, priceRowKey } from "../official-price-sync";
+import { applyOfficialPrices, currentInputImagePrice, currentModelPrice, currentModelRate, officialPriceMultiplier, priceCredits, priceResolutionLabel, priceRowKey } from "../official-price-sync";
 
 import { officialPriceRuleError } from "../pricing-rules";
 
@@ -31,7 +31,7 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
     const [failure, setFailure] = useState<{ pendingModels: string[]; reason: string }>();
     const choices = channels.flatMap((channel, index) => (channel.protocol === "fal" && channel.enabled !== false ? [{ label: channel.name || `Fal 渠道 ${index + 1}`, value: index }] : []));
     const channel = channelIndex === undefined ? undefined : channels[channelIndex];
-    const modelOptions = [...new Set(channel?.models ?? [])].filter((name) => !allowedModels.length || allowedModels.includes(name));
+    const modelOptions = [...new Set(channel?.models ?? [])].filter((name) => !allowedModels.length || allowedModels.includes(name) || channel?.videoPolicies?.[name]?.officialPricing.kind === "fal_split_seconds");
     const validMultiplier = Number.isFinite(multiplier) && multiplier > 0 && multiplier <= 1000;
     const failedBatch = failure?.pendingModels.slice(0, priceBatchSize) ?? [];
     const unattemptedCount = (failure?.pendingModels.length ?? 0) - failedBatch.length;
@@ -80,9 +80,11 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
         try {
             const latest = form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [];
             const next = applyOfficialPrices(latest, rows, multiplier, selected);
+            const selectedRows = previewRows.filter((row) => row.canApply && selected.includes(priceRowKey(row)));
+            const appliedMultiplier = selectedRows.length && selectedRows.every((row) => row.inputVideoUsdPerSecond !== undefined) ? savedMultiplier : multiplier;
             form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
-            form.setFieldValue(["private", "pricingMultiplier"], multiplier);
-            onApply(next, multiplier);
+            form.setFieldValue(["private", "pricingMultiplier"], appliedMultiplier);
+            onApply(next, appliedMultiplier);
             setOpen(false);
             message.success("已应用到表单，请点击页面顶部“保存设置”后生效");
         } catch (error) {
@@ -124,7 +126,8 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
             >
                 <div className="mb-4 rounded-lg border border-border bg-muted p-3 text-foreground">
                     <p className="font-medium">售价 = 官方美元单价 × 100 × 售价倍率</p>
-                    <p className="mt-2 text-sm leading-6 text-muted-foreground">只更新勾选的价格；与已选计费模板不匹配的官方价格不会应用。实际账单模式会将该模型全部分辨率统一为本次倍率；秒价用于预扣估算，输入 Token 单价仅供参考，最终按完整官方账单结算。应用后需保存设置。</p>
+                    <p className="mt-2 text-sm leading-6 text-muted-foreground">只更新勾选且与计费模板匹配的价格。实际账单模式按模型统一倍率，秒价用于预扣，最终按完整官方账单结算。输入 Token 单价仅供参考。应用后需保存设置。</p>
+                    {rows.some((row) => row.inputVideoUsdPerSecond !== undefined) && <p className="mt-2 text-sm leading-6 text-muted-foreground">输入与输出视频分别预扣的模型使用各自的官方账单倍率。常规秒价用于预扣，实际按 Fal 账单结算。</p>}
                 </div>
                 <Space wrap className="mb-4">
                     <Select
@@ -206,10 +209,17 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
                         {
                             title: "官方成本",
                             width: 160,
-                            render: (_, row) => <div>{row.usd === undefined ? "待核对" : `$${row.usd} / ${row.billingRule === "fal_actual_source_video" ? "源视频秒" : billingUnits[row.unit] || row.unit}${row.billingMode === "fal_actual" ? "（预扣估算）" : ""}`}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ ${row.inputImageUsd} / 张输入图</div> : null}{row.inputTokenUsdPerMillion !== undefined ? <div className="text-xs text-muted-foreground">输入 Token 参考：${row.inputTokenUsdPerMillion} / 百万</div> : null}</div>,
+                            render: (_, row) => <div>{row.usd === undefined ? "待核对" : `$${row.usd} / ${row.inputVideoUsdPerSecond !== undefined ? "输出视频秒" : row.billingRule === "fal_actual_source_video" ? "源视频秒" : billingUnits[row.unit] || row.unit}${row.billingMode === "fal_actual" && row.inputVideoUsdPerSecond === undefined ? "（预扣估算）" : ""}`}{row.inputVideoUsdPerSecond !== undefined ? <div className="text-xs text-muted-foreground">${row.inputVideoUsdPerSecond} / 输入视频秒</div> : null}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ ${row.inputImageUsd} / 张输入图</div> : null}{row.inputTokenUsdPerMillion !== undefined ? <div className="text-xs text-muted-foreground">输入 Token 参考：${row.inputTokenUsdPerMillion} / 百万</div> : null}</div>,
                         },
-                        { title: "当前算力点", width: 140, render: (_, row) => <div>{currentModelPrice(costs, row) ?? "未设置"}{currentModelRate(costs, row)?.billingMode === "fal_actual" ? <div className="text-xs text-muted-foreground">预扣估算 · 账单 × {currentModelRate(costs, row)?.billingMultiplier} 倍</div> : null}{currentInputImagePrice(costs, row) !== undefined ? <div className="text-xs text-muted-foreground">+ {currentInputImagePrice(costs, row)} / 张输入图</div> : null}</div> },
-                        { title: "新算力点", width: 140, render: (_, row) => (row.canApply && row.usd !== undefined && validMultiplier ? <div>{priceCredits(row.usd, multiplier)}{row.billingMode === "fal_actual" ? <div className="text-xs text-muted-foreground">预扣秒价 · 最终账单 × {multiplier} 倍</div> : null}{row.inputTokenUsdPerMillion !== undefined ? <div className="text-xs text-muted-foreground">输入 Token 参考：{priceCredits(row.inputTokenUsdPerMillion, multiplier)} 点 / 百万</div> : null}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ {priceCredits(row.inputImageUsd, multiplier)} / 张输入图</div> : null}</div> : "保留原价") },
+                        { title: "当前算力点", width: 140, render: (_, row) => {
+                            const rate = currentModelRate(costs, row);
+                            return <div>{currentModelPrice(costs, row) ?? "未设置"}{rate?.inputVideoCreditsPerSecond !== undefined && <> / 输出视频秒<div className="text-xs text-muted-foreground">{rate.inputVideoCreditsPerSecond} / 输入视频秒</div></>}{rate?.billingMode === "fal_actual" ? <div className="text-xs text-muted-foreground">预扣估算 · 账单 × {rate.billingMultiplier} 倍</div> : null}{currentInputImagePrice(costs, row) !== undefined ? <div className="text-xs text-muted-foreground">+ {currentInputImagePrice(costs, row)} / 张输入图</div> : null}</div>;
+                        } },
+                        { title: "新算力点", width: 140, render: (_, row) => {
+                            if (!row.canApply || row.usd === undefined || !validMultiplier) return "保留原价";
+                            const effectiveMultiplier = officialPriceMultiplier(costs, row, multiplier);
+                            return <div>{priceCredits(row.usd, effectiveMultiplier)}{row.inputVideoUsdPerSecond !== undefined && <> / 输出视频秒<div className="text-xs text-muted-foreground">{priceCredits(row.inputVideoUsdPerSecond, effectiveMultiplier)} / 输入视频秒</div></>}{row.billingMode === "fal_actual" ? <div className="text-xs text-muted-foreground">预扣秒价 · 最终账单 × {effectiveMultiplier} 倍</div> : null}{row.inputTokenUsdPerMillion !== undefined ? <div className="text-xs text-muted-foreground">输入 Token 参考：{priceCredits(row.inputTokenUsdPerMillion, effectiveMultiplier)} 点 / 百万</div> : null}{row.inputImageUsd !== undefined ? <div className="text-xs text-muted-foreground">+ {priceCredits(row.inputImageUsd, effectiveMultiplier)} / 张输入图</div> : null}</div>;
+                        } },
                         { title: "同步状态", width: 250, render: (_, row) => (row.canApply ? <Tag color="success">可同步</Tag> : <Typography.Text type="secondary">{row.reason}</Typography.Text>) },
                     ]}
                 />
