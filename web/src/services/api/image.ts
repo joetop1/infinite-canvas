@@ -1,23 +1,26 @@
 import { openRouterAspectRatio, openRouterImageBody } from "./protocols/openrouter-media";
 import { hasEnumImageSize, imageModelCapabilityError, imageUpscaleFormats, imageUpscaleResolution, isNanoBanana21Edit, normalizeNanoBanana21ImageConfig } from "@/lib/image-model-capabilities";
 import { imagePricingRuleForModel } from "@/lib/image-pricing";
+import { nativeImageContract, nativeImageInputError, nativeImageRequestFields, nativeImageVideoError, type NativeImageContract } from "@/lib/native-image";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { fetchOpenRouterCatalog } from "@/lib/openrouter-catalog";
 import axios from "axios";
 import { executeParameterTranslation, findParameterTranslation, normalizeTranslationAspectRatio, translationBody, translationHeaders, type TranslationInput } from "./channel-parameter-translation";
 
 import { isMiniMaxChannel, miniMaxModels } from "@/lib/minimax-video";
-import { dataUrlToFile, detectedImageMime, imageMime } from "@/lib/image-utils";
+import { dataUrlToFile, detectedImageMime, imageMime, readFileAsDataUrl } from "@/lib/image-utils";
 import { isKIESeedreamLayerDecompositionModel } from "@/lib/kie-models";
 import { isMimoChannel, mimoModels } from "@/lib/mimo-tts";
 import { modelChannelAttributionHeaders } from "@/lib/model-channel";
 import { dataUrlToGeminiInlineData, geminiActionUrl, geminiDirectHeaders, geminiErrorMessage, isGeminiConfig, normalizeGeminiBaseUrl } from "@/lib/gemini";
 import { autoSyncImage, imageToDataUrl, resolveImageUrl, type UploadedImage } from "@/services/image-storage";
+import { downloadRemoteMedia, resolveMediaUrl } from "@/services/file-storage";
 import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, directAIProviderForConfig, localChannelForActiveModel, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { fetchAutoDLWorkflows } from "./autodl";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
 import type { ReferenceImage } from "@/types/image";
+import type { ReferenceVideo } from "@/types/media";
 import { nanoid } from "nanoid";
 
 export type ChatCompletionMessage = {
@@ -80,7 +83,7 @@ export type CanvasImageTask = {
     error?: { message?: string };
     error_detail?: string;
 };
-export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; signal?: AbortSignal; onServerTask?: () => void };
+export type CanvasImageTaskOptions = { nodeId?: string; source?: "canvas" | "image-workbench" | "workflow"; sourceId?: string; clientTaskId?: string; signal?: AbortSignal; onServerTask?: () => void; video?: ReferenceVideo };
 
 type ParsedImageResponse = {
     images: GeneratedImage[];
@@ -809,6 +812,25 @@ function setImageEditPromptOrResolution(form: FormData, config: AiConfig, prompt
     else form.set("prompt", withPromptGuard(config, withSystemPrompt(config, prompt)));
 }
 
+async function buildNativeImageRequest(config: AiConfig, contract: NativeImageContract, prompt: string, images: ReferenceImage[], video?: ReferenceVideo, signal?: AbortSignal) {
+    const error = nativeImageInputError(contract, { prompt, imageCount: images.length, videos: video ? [video] : [], task: config.imageTask });
+    if (error) throw new ImageRequestError(error);
+    const fields = nativeImageRequestFields(contract, config, prompt.trim() ? withPromptGuard(config, withSystemPrompt(config, prompt)) : "");
+    if (contract.mode === "video_to_image" && video) {
+        const source = await resolveMediaUrl(video.storageKey, video.url);
+        if (!source) throw new ImageRequestError("原视频已不可用，请重新上传");
+        const blob = await downloadRemoteMedia(source, { signal });
+        const mime = blob.type.startsWith("video/") ? blob.type : video.type;
+        const validation = nativeImageVideoError(contract, { type: mime, name: video.name, bytes: blob.size });
+        if (validation) throw new ImageRequestError(validation);
+        if (!mime.startsWith("video/")) throw new ImageRequestError("无法识别原视频格式，请重新上传");
+        const videoUrl = await readFileAsDataUrl(new File([blob], video.name, { type: mime }), "原视频读取失败");
+        return { model: config.model, ...fields, video_url: videoUrl };
+    }
+    const sourceImages = await Promise.all(images.map((image) => imageToDataUrl(image)));
+    return { model: config.model, ...fields, image: sourceImages };
+}
+
 async function requestImageEditSingle(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams): Promise<GeneratedImage[]> {
     if (isGeminiConfig(config)) return requestGeminiImageSingle(config, prompt, references, params);
     if (isGrok2APIImageConfig(config)) return requestGrokImageEditSingle(config, prompt, references, params);
@@ -1010,6 +1032,16 @@ function normalizeRemoteImagePricingConfig<T extends AiConfig>(config: T, protoc
 
 async function requestImages(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], signal?: AbortSignal): Promise<GeneratedImage[]> {
     const protocol = channelProtocolForConfig(config);
+    const native = nativeImageContract(modelMetadataForConfig(config, config.model, "image"));
+    if (native) {
+        if (config.channelMode !== "remote" || protocol !== "fal") throw new ImageRequestError("请选择已配置官方规范的 Fal 云端渠道");
+        const params = createImageRequestParams(config);
+        const body = await buildNativeImageRequest(config, native, prompt, references, undefined, signal);
+        const endpoint = "/images/edits";
+        return requestAndParseImages(config, endpoint, { model: config.model, inputImageCount: references.length, mode: native.mode }, params.timeoutSeconds,
+            () => withTimeout(params.timeoutSeconds, signal, (requestSignal) => fetch(aiApiUrl(config, endpoint), { method: "POST", headers: aiHeaders(config, "application/json"), body: JSON.stringify(body), signal: requestSignal })),
+            async (response) => { const payload = (await response.json()) as ImageApiResponse; return { images: parseImagePayload(payload, IMAGE_MIME), responseBody: stringifyLogPayload(payload) }; });
+    }
     config = normalizeRemoteImagePricingConfig(normalizeNanoBanana21ImageConfig(config, protocol), protocol);
     const upscaleResolution = imageUpscaleOutput(config);
     if (upscaleResolution) {
@@ -1119,6 +1151,20 @@ function assertImageModelContract(config: AiConfig, references: ReferenceImage[]
 
 export async function createCanvasImageTask(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions = {}): Promise<CanvasImageTask> {
     const protocol = channelProtocolForConfig(config);
+    const native = nativeImageContract(modelMetadataForConfig(config, config.model, "image"));
+    if (native) {
+        if (config.channelMode !== "remote" || protocol !== "fal") throw new ImageRequestError("请选择已配置官方规范的 Fal 云端渠道");
+        const channelId = channelIdForActiveModel(config);
+        const nativePrompt = native.bindings?.prompt ? prompt.trim() : "";
+        const request = await buildNativeImageRequest(config, native, nativePrompt, references, options.video, options.signal);
+        options.signal?.throwIfAborted();
+        options.onServerTask?.();
+        const response = await fetch("/api/v1/canvas/image-tasks", {
+            method: "POST", headers: aiHeaders(config, "application/json"), signal: options.signal,
+            body: JSON.stringify({ endpoint: "/images/edits", nodeId: options.nodeId || "", source: options.source || "canvas", sourceId: options.sourceId || "", clientTaskId: options.clientTaskId || "", prompt: nativePrompt, channelId, request }),
+        });
+        return readCreatedImageTask(response, config);
+    }
     config = normalizeRemoteImagePricingConfig(normalizeNanoBanana21ImageConfig(config, protocol), protocol);
     const upscaleResolution = imageUpscaleOutput(config);
     if (upscaleResolution) {
@@ -1158,6 +1204,10 @@ export async function createCanvasImageTask(config: AiConfig & { seedIndex?: num
     options.signal?.throwIfAborted();
     options.onServerTask?.();
     const response = await fetch("/api/v1/canvas/image-tasks", request);
+    return readCreatedImageTask(response, config);
+}
+
+async function readCreatedImageTask(response: Response, config: AiConfig) {
     if (!response.ok) {
         const error = await fetchErrorDetail(response, "图片任务创建失败");
         throw new ImageRequestError(error.message, error.detail);

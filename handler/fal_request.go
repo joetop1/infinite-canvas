@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -365,6 +366,27 @@ func readFalQueueError(root map[string]any) string {
 	return ""
 }
 
+// Store the official ID before polling the queue or interpreting model output.
+func recordFalImageBillingResponse(jobID string, response *http.Response, payload []byte) {
+	if jobID == "" {
+		return
+	}
+	requestID := firstNonEmpty(falRequestIDFromPayload(payload), response.Header.Get("X-Fal-Request-Id"))
+	if requestID != "" {
+		if err := service.RecordFalImageBillingRequest(jobID, requestID); err != nil {
+			log.Printf("Fal image billing request ID persist failed: job=%s err=%v", jobID, err)
+		}
+		return
+	}
+	switch response.StatusCode {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed,
+		http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+		if err := service.VoidUnsubmittedFalImageBilling(jobID); err != nil {
+			log.Printf("Fal image billing reserve refund failed: job=%s err=%v", jobID, err)
+		}
+	}
+}
+
 var (
 	falImageURLKeys = []string{"images", "image", "url", "image_url", "urls", "data", "output", "result"}
 	falVideoURLKeys = []string{"video", "videos", "video_url", "url", "output", "data", "result"}
@@ -386,6 +408,7 @@ func copyFalImageResponse(w http.ResponseWriter, response *http.Response, reques
 		return true
 	}
 	payload, readErr := io.ReadAll(response.Body)
+	recordFalImageBillingResponse(logContext.falImageBillingJobID, response, payload)
 	if readErr != nil && logContext.settleImageCount != nil {
 		return fail("无法读取 Fal 图片结果")
 	}
@@ -423,6 +446,9 @@ func copyFalImageResponse(w http.ResponseWriter, response *http.Response, reques
 	}
 	if len(imageURLs) == 0 {
 		return fail("Fal 任务已完成但没有返回图片地址")
+	}
+	if logContext.falImageBillingJobID != "" {
+		w.Header().Set(canvasAllImageResultsHeader, "true")
 	}
 	writeDirectImagesResponse(w, response.StatusCode, imageURLs, logContext)
 	return true

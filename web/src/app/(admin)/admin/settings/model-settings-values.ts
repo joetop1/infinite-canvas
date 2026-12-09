@@ -1,4 +1,4 @@
-import type { AdminImageUpscalePolicy, AdminModelChannel, AdminModelCost } from "@/services/api/admin";
+import type { AdminImageInputPolicy, AdminImageUpscalePolicy, AdminModelChannel, AdminModelCost } from "@/services/api/admin";
 import type { ModelCapability } from "@/stores/use-config-store";
 
 export type ModelSettingsEdit = {
@@ -11,6 +11,7 @@ export type ModelSettingsEdit = {
         capability?: ModelCapability;
         description?: { original: string; translated: string };
         upscale?: AdminImageUpscalePolicy | null;
+        imageInput?: AdminImageInputPolicy | null;
     };
 };
 
@@ -29,17 +30,36 @@ export function withPublishedModel(current: string[], eligible: string[], model:
     return next.length ? next : null;
 }
 
+export function withModelInputPolicies(channel: AdminModelChannel, model: string, edit: NonNullable<ModelSettingsEdit["channel"]>) {
+    const updated = { ...channel };
+    if (edit.upscale !== undefined) {
+        updated.imageUpscalePolicies = { ...channel.imageUpscalePolicies };
+        if (edit.upscale) updated.imageUpscalePolicies[model] = edit.upscale;
+        else delete updated.imageUpscalePolicies[model];
+    }
+    if (edit.imageInput !== undefined) {
+        updated.imageInputPolicies = { ...channel.imageInputPolicies };
+        if (edit.imageInput) updated.imageInputPolicies[model] = edit.imageInput;
+        else delete updated.imageInputPolicies[model];
+    }
+    return updated;
+}
+
+export function appliesInputPolicy(edit?: ModelSettingsEdit["channel"]) {
+    return edit?.upscale !== undefined || edit?.imageInput !== undefined;
+}
+
 export function withSavedModelChannel(draft: AdminModelChannel, saved: AdminModelChannel, model: string, edit: NonNullable<ModelSettingsEdit["channel"]>): AdminModelChannel {
     if (!draft.models.includes(model)) return draft;
-    const updated = { ...draft };
+    const updated = withModelInputPolicies(draft, model, {
+        id: edit.id,
+        ...(edit.upscale === undefined ? {} : { upscale: saved.imageUpscalePolicies?.[model] ?? null }),
+        ...(edit.imageInput === undefined ? {} : { imageInput: saved.imageInputPolicies?.[model] ?? null }),
+    });
     const capability = saved.modelCapabilities?.[model];
     const metadata = saved.modelMetadata?.[model];
     if (edit.capability && capability) updated.modelCapabilities = { ...draft.modelCapabilities, [model]: capability };
-    if (edit.upscale !== undefined) {
-        updated.imageUpscalePolicies = { ...draft.imageUpscalePolicies };
-        const policy = saved.imageUpscalePolicies?.[model];
-        if (policy) updated.imageUpscalePolicies[model] = policy;
-        else delete updated.imageUpscalePolicies[model];
+    if (appliesInputPolicy(edit)) {
         updated.modelMetadata = { ...draft.modelMetadata, [model]: {
             ...draft.modelMetadata?.[model],
             generation_contract: metadata?.generation_contract,

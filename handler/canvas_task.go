@@ -253,6 +253,8 @@ func GetCanvasAudioTask(w http.ResponseWriter, r *http.Request, id string) {
 	OK(w, service.CanvasAudioTaskResponse(task))
 }
 
+type canvasImageBillingTaskKey struct{}
+
 func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []byte, contentType string, channelID string, userChannelID string) {
 	ctx, cleanup, err := service.CanvasTaskContext("image", task.UserID, task.ID)
 	if err != nil {
@@ -265,7 +267,8 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 	task.StartedAt = current
 	task, _ = service.SaveCanvasImageTask(task)
 
-	payload, status, responseHeaders, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
+	taskContext := context.WithValue(ctx, canvasImageBillingTaskKey{}, task.ID)
+	payload, status, responseHeaders, err := executeCanvasAIRequest(taskContext, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
 		if progress > task.Progress {
 			task.Progress = min(progress, 99)
 			task, _ = service.SaveCanvasImageTask(task)

@@ -58,6 +58,9 @@ export function modelFunction(id: string, category: ModelFacetCategory, metadata
     const contract = metadata?.generation_contract;
     if (category === "image") {
         if (contract?.mode === "image_upscale" || /(?:^|[-/])(?:upsample|upscale|upscaler|super-resolution)(?:[-/]|$)/.test(path)) return "图片放大";
+        if (contract?.mode === "dense_perception") return "图像分析";
+        if (contract?.mode === "video_to_image") return "视频转图片";
+        if (contract?.mode === "image_edit") return "图片编辑";
         if (operation === "layerize" || operation === "layer-decomposition") return "图片分层";
         if (operation === "svg-layering") return "SVG 分层";
         if (operation === "segment") return "图片分割";

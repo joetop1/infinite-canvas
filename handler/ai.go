@@ -171,12 +171,17 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 	credits := 0.0
 	var billing service.RequestBilling
 	var imageQuote service.ImageBillingQuote
+	actualFalImage := false
 	imagePolicyBilling := false
 	if userChannelID == "" {
 		billing, err = service.LoadRequestBilling(modelName)
 		if err != nil {
 			log.Printf("AI proxy read model cost failed: model=%s err=%v", modelName, err)
-			Fail(w, "AI 接口请求失败")
+			if _, safe := err.(interface{ SafeMessage() string }); safe {
+				FailError(w, err)
+			} else {
+				Fail(w, "AI 接口请求失败")
+			}
 			return
 		}
 		if err := billing.Validate(); err != nil {
@@ -193,6 +198,7 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 		imagePolicyBilling = service.IsImagePolicyBillingRule(billing.Rule) || imageUpscale && billing.Rule == model.BillingRulePerImage
+		actualFalImage = billing.Rule == model.BillingRuleFalActualImage
 		switch {
 		case billing.Rule == "":
 			if !nanoEdit {
@@ -200,6 +206,11 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 			}
 		case billing.Rule == model.BillingRulePerRequest:
 			credits = billing.Rate("")
+		case actualFalImage:
+			if !isDirectImageEndpoint(path) || strings.TrimSpace(channel.ParameterTranslation) != "" {
+				Fail(w, "图片实际账单需要使用已适配的 Fal 图片接口")
+				return
+			}
 		case billing.Rule == model.BillingRulePerImage || imagePolicyBilling:
 			if !strings.HasPrefix(path, "/images/") || strings.TrimSpace(channel.ParameterTranslation) != "" {
 				Fail(w, "按张计费需要可核对出图数量的图片接口")
@@ -210,7 +221,10 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 	}
-	if channel.StrictContracts && strings.TrimSpace(channel.ParameterTranslation) != "" { Fail(w, "统一模型适配不能与自定义参数转译混用，请使用独立渠道"); return }
+	if channel.StrictContracts && strings.TrimSpace(channel.ParameterTranslation) != "" {
+		Fail(w, "统一模型适配不能与自定义参数转译混用，请使用独立渠道")
+		return
+	}
 	if serveParameterTranslation(w, r, body, path, channel, user, credits, startedAt) {
 		return
 	}
@@ -229,7 +243,7 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	ctx := context.Background()
-	if r.Header.Get("X-Canvas-Node-Request") == "true" {
+	if actualFalImage || r.Header.Get("X-Canvas-Node-Request") == "true" {
 		ctx = r.Context()
 	}
 	if ctx.Err() != nil {
@@ -262,7 +276,12 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 	}
-	if strings.HasPrefix(path, "/images/") { if err := service.CheckMediaContractAccess(ctx, channel, modelName, body); err != nil { Fail(w, err.Error()); return } }
+	if strings.HasPrefix(path, "/images/") {
+		if err := service.CheckMediaContractAccess(ctx, channel, modelName, body); err != nil {
+			Fail(w, err.Error())
+			return
+		}
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, service.BuildModelChannelURL(channel, upstreamPath), bytes.NewReader(body))
 	if err != nil {
 		log.Printf("AI proxy build request failed: url=%s err=%v", service.BuildModelChannelURL(channel, upstreamPath), err)
@@ -273,30 +292,54 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
-	if imageQuote.Reserve > 0 {
+	if imageQuote.Reserve > 0 || actualFalImage {
 		if ctx.Err() != nil {
 			return
 		}
-		// Once reserved, finish the bounded provider request and settlement
+		// Once reserved, finish submitting and recording the provider request
 		// even if the browser disconnects or the canvas task is cancelled.
 		request = request.WithContext(context.WithoutCancel(ctx))
 	}
-	if credits > 0 {
+	var falImageJobID string
+	if actualFalImage {
+		payload, err := preparedImageBillingPayload(prepared)
+		if err != nil {
+			Fail(w, err.Error())
+			return
+		}
+		quote, err := billing.FalImageBillingQuote(ctx, channel, payload)
+		if err != nil {
+			FailError(w, err)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		taskID, _ := ctx.Value(canvasImageBillingTaskKey{}).(string)
+		falImageJobID, err = service.ReserveFalImageBilling(quote, user.ID, taskID, channel, modelName)
+		if err != nil {
+			log.Printf("Fal image billing reserve failed: model=%s err=%v", modelName, err)
+			FailError(w, err)
+			return
+		}
+		credits = quote.Reserve
+	} else if credits > 0 {
 		if err := service.ConsumeUserCredits(user.ID, modelName, credits, upstreamPath); err != nil {
 			FailError(w, err)
 			return
 		}
 	}
 	logContext := aiLogContext{
-		StartedAt:       startedAt,
-		Endpoint:        path,
-		Method:          http.MethodPost,
-		Model:           modelName,
-		Channel:         channel,
-		UserID:          user.ID,
-		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
-		Credits:         credits,
-		RequestBody:     summarizeAIRequest(body, contentType, redactVideoFrames),
+		StartedAt:            startedAt,
+		Endpoint:             path,
+		Method:               http.MethodPost,
+		Model:                modelName,
+		Channel:              channel,
+		UserID:               user.ID,
+		UserDisplayName:      firstNonEmpty(user.DisplayName, user.Username),
+		Credits:              credits,
+		RequestBody:          summarizeAIRequest(body, contentType, redactVideoFrames),
+		falImageBillingJobID: falImageJobID,
 	}
 	if imageQuote.Reserve > 0 {
 		logContext.settleImageCount = func(outputCount int) (float64, error) {
@@ -312,7 +355,7 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		}
 	}
 	copyAIResponse(w, request, channel, logContext, func() {
-		if credits > 0 && (imageQuote.Reserve > 0 || ctx.Err() == nil) {
+		if !actualFalImage && credits > 0 && (imageQuote.Reserve > 0 || ctx.Err() == nil) {
 			refund := service.RefundUserCredits
 			if imageQuote.Reserve > 0 {
 				refund = service.RefundImageBillingDifference
@@ -332,21 +375,26 @@ func geminiStreamRequested(body []byte) bool {
 }
 
 type aiLogContext struct {
-	StartedAt        time.Time
-	Endpoint         string
-	Method           string
-	Model            string
-	Channel          model.ModelChannel
-	UserID           string
-	UserDisplayName  string
-	Credits          float64
-	RequestBody      string
-	OutcomeKnown     bool
-	settleImageCount func(int) (float64, error)
+	StartedAt            time.Time
+	Endpoint             string
+	Method               string
+	Model                string
+	Channel              model.ModelChannel
+	UserID               string
+	UserDisplayName      string
+	Credits              float64
+	RequestBody          string
+	OutcomeKnown         bool
+	settleImageCount     func(int) (float64, error)
+	falImageBillingJobID string
 }
 
 func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logContext aiLogContext, onFailure func()) {
-	response, err := service.HTTPClientForChannel(channel).Do(request)
+	client := service.HTTPClientForChannel(channel)
+	if logContext.falImageBillingJobID != "" {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		log.Printf("AI proxy request failed: url=%s err=%v", request.URL.String(), err)
 		if onFailure != nil {
@@ -358,8 +406,9 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode >= http.StatusBadRequest {
+	if response.StatusCode >= http.StatusBadRequest || logContext.falImageBillingJobID != "" && response.StatusCode >= http.StatusMultipleChoices {
 		payload, _ := io.ReadAll(io.LimitReader(response.Body, 256*1024))
+		recordFalImageBillingResponse(logContext.falImageBillingJobID, response, payload)
 		log.Printf("AI upstream error: url=%s status=%d body=%s", request.URL.String(), response.StatusCode, strings.TrimSpace(string(payload)))
 		if onFailure != nil {
 			onFailure()
@@ -543,10 +592,6 @@ func redactLargeImages(value *any, redactVideoFrames bool) {
 			}
 		}
 		for key, item := range typed {
-			if text, ok := item.(string); ok && (strings.HasPrefix(text, "data:image/") || strings.HasPrefix(text, "data:video/") || strings.HasPrefix(text, "data:audio/") || len(text) > 2048 && looksLikeBase64(text)) {
-				typed[key] = fmt.Sprintf("[redacted media/string len=%d]", len(text))
-				continue
-			}
 			redactLargeImages(&item, redactVideoFrames)
 			typed[key] = item
 		}
@@ -554,6 +599,10 @@ func redactLargeImages(value *any, redactVideoFrames bool) {
 		for index, item := range typed {
 			redactLargeImages(&item, redactVideoFrames)
 			typed[index] = item
+		}
+	case string:
+		if strings.HasPrefix(typed, "data:image/") || strings.HasPrefix(typed, "data:video/") || strings.HasPrefix(typed, "data:audio/") || len(typed) > 2048 && looksLikeBase64(typed) {
+			*value = fmt.Sprintf("[redacted media/string len=%d]", len(typed))
 		}
 	}
 }

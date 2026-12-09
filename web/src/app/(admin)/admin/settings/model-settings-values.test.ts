@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { AdminModelChannel, AdminModelCost } from "@/services/api/admin";
+import type { AdminImageInputPolicy, AdminModelChannel, AdminModelCost } from "@/services/api/admin";
 import { buildModelSettingsRows } from "./components/model-settings-list";
-import { replaceSavedModelPrices, withPublishedModel, withSavedModelChannel } from "./model-settings-values";
+import { replaceSavedModelPrices, withModelInputPolicies, withPublishedModel, withSavedModelChannel } from "./model-settings-values";
 
 const model = "google/nano-banana-3/upsample";
 const existingModel = "alibaba/wan-3.0/reference-to-video";
@@ -42,5 +42,22 @@ describe("model settings edits", () => {
         assert.deepEqual(merged.modelMetadata?.[model], { ...saved.modelMetadata[model], generation_contract: contract });
         assert.equal(merged.modelMetadata?.[existingModel], draft.modelMetadata[existingModel]);
         assert.equal(merged.modelCapabilities, draft.modelCapabilities);
+    });
+
+    it("round-trips a new input template on the existing channel without overwriting other drafts", () => {
+        const target = "google/nano-banana-3/video-to-image";
+        const policy: AdminImageInputPolicy = { mode: "video_to_image", maxInputImages: 0, maxVideoBytes: 15_000_000, resolutions: ["2K"], defaultResolution: "2K" };
+        const upscale = { maxInputImages: 1, resolutions: ["2K"], defaultResolution: "2K" };
+        const draft = { ...channel, models: [...channel.models, target], imageUpscalePolicies: { [model]: upscale }, modelMetadata: { [existingModel]: { description: "草稿" } } };
+        const edit = { id: channel.id, imageInput: policy, capability: "image" as const };
+        const synced = withModelInputPolicies(draft, target, edit);
+        assert.deepEqual(synced.imageInputPolicies, { [target]: policy });
+        const generation_contract = { version: 1, status: "ready" as const, capability: "image", mode: "video_to_image" as const };
+        const saved = { ...synced, modelCapabilities: { [target]: "image" as const }, modelMetadata: { [target]: { generation_contract } } };
+        const merged = withSavedModelChannel(draft, saved, target, edit);
+        assert.deepEqual(merged.imageInputPolicies, saved.imageInputPolicies);
+        assert.deepEqual(merged.imageUpscalePolicies, draft.imageUpscalePolicies);
+        assert.deepEqual(merged.modelMetadata?.[target]?.generation_contract, generation_contract);
+        assert.deepEqual(merged.modelMetadata?.[existingModel], draft.modelMetadata[existingModel]);
     });
 });

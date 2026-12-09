@@ -5,6 +5,7 @@ import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/
 import type { NodeGenerationContext } from "./canvas-node-generation";
 import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 import { imageUpscaleContract, imageUpscaleResolution } from "@/lib/image-model-capabilities";
+import { nativeImageContract, nativeImageFieldValue, nativeImageInputError } from "@/lib/native-image";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { imagePricingRuleForModel, imagePricingSummary } from "@/lib/image-pricing";
 
@@ -31,7 +32,7 @@ type CanvasConfigNodePanelProps = {
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
-    readVideoBillingInput: (prompt: string, motionTransfer?: boolean) => NodeGenerationContext;
+    readVideoBillingInput: (prompt: string, motionTransfer?: boolean, allImageMedia?: boolean) => NodeGenerationContext;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onGenerate: (nodeId: string) => void;
     onComposerToggle: () => void;
@@ -49,6 +50,12 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const imageMetadata = mode === "image" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model, "image") : undefined;
     const imageUpscale = imageUpscaleContract(imageMetadata);
+    const nativeImage = nativeImageContract(imageMetadata);
+    const nativeResolution = nativeImage ? nativeImageFieldValue(nativeImage, "resolution", config.quality) : undefined;
+    const nativeRate = nativeImage && config.channelMode === "remote" ? modelCreditRate(modelCosts, config.model, nativeResolution) : undefined;
+    const nativeActualBilling = nativeRate?.billingRule === "fal_actual_image";
+    const nativeInput = nativeImage ? readVideoBillingInput(node.metadata?.composerContent ?? node.metadata?.prompt ?? "", false, true) : undefined;
+    const nativeError = nativeImage && nativeInput ? nativeImageInputError(nativeImage, { prompt: nativeInput.prompt, imageCount: nativeInput.referenceImages.length, videos: nativeInput.referenceVideos, task: config.imageTask }) : "";
     const videoPolicy = mode === "video" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model)?.generation_contract : undefined;
     const motionTransfer = videoPolicy?.mode === "motion_transfer";
     const motionInput = motionTransfer ? readVideoBillingInput("", true) : undefined;
@@ -60,10 +67,10 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
         modelCosts,
         model: config.model,
         resolution: mode === "video" ? config.vquality : undefined,
-        imageResolution: mode === "image" ? imageUpscaleResolution(imageMetadata, config.quality) || imageCreditResolution(config) : undefined,
+        imageResolution: mode === "image" ? nativeResolution || imageUpscaleResolution(imageMetadata, config.quality) || imageCreditResolution(config) : undefined,
         imageUpscaleMaxInputs: imageUpscale ? imageUpscale.maxReferences ?? 1 : undefined,
         count: mode === "image" ? imageUpscale ? inputSummary.imageCount : count : 1,
-        requestCount: mode === "image" && !imageUpscale ? count : 1,
+        requestCount: mode === "image" && !imageUpscale && !nativeImage ? count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
         sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
         videoPolicy,
@@ -77,7 +84,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
-    const canGenerate = imageUpscale ? inputSummary.imageCount > 0 && inputSummary.imageCount <= (imageUpscale.maxReferences || 1) : motionTransfer ? !motionError : videoTranslation ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage) : (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
+    const canGenerate = nativeImage ? !nativeError : imageUpscale ? inputSummary.imageCount > 0 && inputSummary.imageCount <= (imageUpscale.maxReferences || 1) : motionTransfer ? !motionError : videoTranslation ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage) : (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
     const falTextVideoBlocked = mode === "video" && !node.metadata?.workflowRef && inputSummary.imageCount > 0 && isFalTextToVideoModel(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }));
 
     return (
@@ -145,7 +152,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                 </>}
             </div>
 
-            <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${mode === "image" || (mode === "video" && !videoTranslation && !motionTransfer) ? "grid-cols-[minmax(0,1fr)_148px_92px]" : mode === "audio" || videoTranslation || motionTransfer ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
+            <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${nativeImage ? "grid-cols-[minmax(0,1fr)_148px]" : mode === "image" || (mode === "video" && !videoTranslation && !motionTransfer) ? "grid-cols-[minmax(0,1fr)_148px_92px]" : mode === "audio" || videoTranslation || motionTransfer ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
                 <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} channelId={modelChannelId(config, mode)} workflowRef={node.metadata?.workflowRef} onWorkflowChange={mode === "text" ? undefined : (workflowRef) => onConfigChange(node.id, { workflowRef })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability={mode} hasImageReferences={(mode === "video" || mode === "image") && inputSummary.imageCount > 0} hasVideoReferences={mode === "video" && inputSummary.videoCount > 0} hasAudioReferences={mode === "video" && inputSummary.audioCount > 0} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
@@ -154,7 +161,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
                 ) : mode === "audio" ? (
                     <CanvasAudioSettingsPopover config={config} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                 ) : null}
-                {mode === "image" || (mode === "video" && !videoTranslation && !motionTransfer) ? (
+                {(mode === "image" && !nativeImage) || (mode === "video" && !videoTranslation && !motionTransfer) ? (
                     <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" />
                 ) : null}
             </div>
@@ -168,12 +175,14 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             >
                 <span className="inline-flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-1">
-                        {node.metadata?.workflowRef ? "工作流" : imagePricing ? (imagePricing === "image_result_count" ? "预扣" : "按档计费") : <>{actualBilling ? "预扣" : null}{credits === null ? "估价待确认" : <><CreditSymbol />{credits.toLocaleString()}</>}</>}
+                        {node.metadata?.workflowRef ? "工作流" : imagePricing ? (imagePricing === "image_result_count" ? "预扣" : "按档计费") : <>{actualBilling || nativeActualBilling ? "预扣" : null}{credits === null ? "估价待确认" : <><CreditSymbol />{credits.toLocaleString()}</>}</>}
                     </span>
                     {isRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
                     <span>开始生成</span>
                 </span>
             </Button>
+            {nativeError && <div className="mt-1 text-[11px] opacity-70">{nativeError}</div>}
+            {nativeActualBilling && <div className="mt-1 text-[11px] opacity-70">按 Fal 实际账单 × {nativeRate.billingMultiplier ?? 1.5} 结算，多退少补。</div>}
             {imagePricing && !node.metadata?.workflowRef ? <div className="mt-1 text-[11px] opacity-70">{imagePricingSummary(imagePricing)}</div> : null}
             {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {motionError ? <div className="mt-1 text-xs opacity-70">{motionError}</div> : null}
@@ -208,6 +217,10 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         textChannelId,
         audioChannelId,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
+        imageTask: node.metadata?.imageTask ?? globalConfig.imageTask,
+        imageTarget: node.metadata?.imageTarget ?? globalConfig.imageTarget,
+        imageAspectRatio: node.metadata?.imageAspectRatio ?? globalConfig.imageAspectRatio,
+        imageOutputFormat: node.metadata?.imageOutputFormat ?? globalConfig.imageOutputFormat,
         size: node.metadata?.size || (mode === "video" ? globalConfig.videoSize || defaultConfig.videoSize : globalConfig.size || defaultConfig.size),
         videoTargetLanguage: node.metadata?.videoTargetLanguage ?? globalConfig.videoTargetLanguage,
         videoSeconds: isAutoDLConfig({ ...globalConfig, activeChannelId, videoChannelId }, node.metadata?.model || defaultModel) ? node.metadata?.seconds ?? globalConfig.videoSeconds : node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,

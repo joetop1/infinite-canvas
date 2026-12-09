@@ -23,7 +23,11 @@ func LoadRequestBilling(name string) (RequestBilling, error) {
 		return RequestBilling{}, err
 	}
 	costs := normalizePublicSetting(settings.Public).ModelChannel.ModelCosts
-	return RequestBilling{name: strings.TrimSpace(name), costs: costs, Rule: modelBillingRule(costs, name)}, nil
+	name = strings.TrimSpace(name)
+	if index := strings.IndexAny(name, "?#"); index >= 0 && modelBillingRule(costs, name[:index]) == model.BillingRuleFalActualImage {
+		return RequestBilling{}, safeMessageError{message: "图片实际账单计费需要使用不带参数覆写的官方模型端点"}
+	}
+	return RequestBilling{name: name, costs: costs, Rule: modelBillingRule(costs, name)}, nil
 }
 
 func (billing RequestBilling) Rate(resolution string) float64 {

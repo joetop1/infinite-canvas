@@ -209,6 +209,18 @@ export type AdminImageUpscalePolicy = {
     defaultResolution: string;
 };
 
+export type AdminImageInputMode = "image_edit" | "dense_perception" | "video_to_image";
+
+export type AdminImageInputPolicy = {
+    mode: AdminImageInputMode;
+    maxInputImages: number;
+    maxVideoBytes?: number;
+    resolutions: string[];
+    defaultResolution: string;
+    tasks?: string[];
+    defaultTask?: string;
+};
+
 export type AdminModelChannel = {
     strictContracts?: boolean;
     id: string;
@@ -221,6 +233,7 @@ export type AdminModelChannel = {
     modelMetadata?: ModelMetadata;
     videoPolicies?: Record<string, AdminVideoModelPolicy>;
     imageUpscalePolicies?: Record<string, AdminImageUpscalePolicy>;
+    imageInputPolicies?: Record<string, AdminImageInputPolicy>;
     parameterTranslation?: string;
     weight: number;
     timeout: number;
@@ -256,7 +269,7 @@ export type AdminPublicModelChannelSettings = {
 
 export type AdminImageBillingRule = "image_pixels" | "image_pixels_with_references" | "image_result_count";
 
-export type AdminBillingRule = "per_request" | "per_image" | "per_second" | "per_second_by_resolution" | "per_second_plus_input_image" | "fal_actual" | "fal_actual_source_video" | AdminImageBillingRule;
+export type AdminBillingRule = "per_request" | "per_image" | "per_second" | "per_second_by_resolution" | "per_second_plus_input_image" | "fal_actual" | "fal_actual_source_video" | "fal_actual_image" | AdminImageBillingRule;
 
 export type AdminImagePricing = {
     tiers: Array<{ maxPixels: number; credits: number; sizes?: string[] }>;

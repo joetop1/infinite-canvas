@@ -1,4 +1,5 @@
 import { mediaContractError } from "@/lib/media-contract";
+import { nativeImageContract, nativeImageFieldOptions, nativeImageLabels } from "@/lib/native-image";
 import type { ProviderModelMetadata } from "@/lib/openrouter-catalog";
 
 export function imageModelDisplayName(id: string, metadata?: ProviderModelMetadata) {
@@ -52,6 +53,8 @@ export function imageModelPickerTags(metadata?: ProviderModelMetadata, panorama 
     if (contract && contract.status !== "ready") return [contract.status === "syncing" ? "规范同步中" : "待适配", contract.reason || "暂不可生成"];
     const fields = contract?.bindings || {};
     if (imageUpscaleContract(metadata)) return ["图片放大", imageUpscaleOptions(metadata).join(" / "), `最多 ${fields.images?.maxItems || 1} 张原图`];
+    const native = nativeImageContract(metadata);
+    if (native) return [nativeImageLabels[native.mode], native.mode === "video_to_image" ? "输入 1 段视频" : `最多 ${fields.images?.maxItems ?? native.maxReferences ?? 1} 张参考图`, nativeImageFieldOptions(native, "resolution").join(" / ")].filter(Boolean);
     const resolutions = (fields.resolution?.values || metadata?.supported_resolutions || []).map(String);
     const numeric = resolutions.filter((value) => /^\d+(?:\.\d+)?k$/i.test(value)).sort((a, b) => parseFloat(a) - parseFloat(b));
     const resolution = numeric.length ? `${numeric.length > 1 ? "最高 " : ""}${numeric.at(-1)!.toUpperCase()}` : resolutions.length ? resolutions.join(" / ") : fields.size?.type === "object" || fields.width && fields.height ? "可设像素尺寸" : "清晰度待确认";
@@ -64,14 +67,17 @@ export function imageModelPickerTags(metadata?: ProviderModelMetadata, panorama 
     return [resolution, reference, ratio];
 }
 
-export function imageModelCapabilityError(metadata: ProviderModelMetadata | undefined, input: { hasReferences?: boolean; referenceCount?: number; panorama?: boolean; ratio?: string; allowMissingUpscaleInput?: boolean } = {}) {
+export function imageModelCapabilityError(metadata: ProviderModelMetadata | undefined, input: { hasReferences?: boolean; referenceCount?: number; panorama?: boolean; ratio?: string; forModelPicker?: boolean } = {}) {
     const unavailable = mediaContractError(metadata);
     if (unavailable) return unavailable;
     const field = metadata?.generation_contract?.bindings?.images;
     const upscale = imageUpscaleContract(metadata);
+    const native = nativeImageContract(metadata);
     if (upscale && input.panorama) return "图片放大保留原图比例，请在普通图片节点中使用";
+    if (native && input.panorama) return "请在普通图片节点中使用此模型";
+    if (native && input.forModelPicker) return "";
     if (input.hasReferences && referenceSupport(metadata) === false) return "此模型不支持参考图片，请选择支持图生图的模型";
-    if (!input.hasReferences && field?.required && !(upscale && input.allowMissingUpscaleInput)) return "此模型需要参考图片，请先添加图片";
+    if (!input.hasReferences && field?.required && !(upscale && input.forModelPicker)) return "此模型需要参考图片，请先添加图片";
     if (field?.maxItems && (input.referenceCount || 0) > field.maxItems) return `此模型最多支持 ${field.maxItems} 张参考图片`;
     const ratio = input.panorama ? "2:1" : input.ratio;
     if (ratio && imageRatioSupport(metadata, ratio) === false) return input.panorama ? "此模型不支持全景图所需的 2:1 比例，请更换模型" : `此模型不支持 ${ratio} 比例，请重新选择尺寸`;

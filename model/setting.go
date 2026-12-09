@@ -37,9 +37,25 @@ type ModelChannel struct {
 	ParameterTranslation string                        `json:"parameterTranslation,omitempty"`
 	VideoPolicies        map[string]VideoModelPolicy   `json:"videoPolicies,omitempty"`
 	ImageUpscalePolicies map[string]ImageUpscalePolicy `json:"imageUpscalePolicies,omitempty"`
+	ImageInputPolicies   map[string]ImageInputPolicy   `json:"imageInputPolicies,omitempty"`
 }
 
-const MediaContractModeImageUpscale = "image_upscale"
+const (
+	MediaContractModeImageUpscale    = "image_upscale"
+	MediaContractModeImageEdit       = "image_edit"
+	MediaContractModeDensePerception = "dense_perception"
+	MediaContractModeVideoToImage    = "video_to_image"
+)
+
+type ImageInputPolicy struct {
+	Mode              string   `json:"mode"`
+	MaxInputImages    int      `json:"maxInputImages"`
+	MaxVideoBytes     int64    `json:"maxVideoBytes,omitempty"`
+	Resolutions       []string `json:"resolutions"`
+	DefaultResolution string   `json:"defaultResolution"`
+	Tasks             []string `json:"tasks,omitempty"`
+	DefaultTask       string   `json:"defaultTask,omitempty"`
+}
 
 type ImageUpscalePolicy struct {
 	MaxInputImages    int      `json:"maxInputImages"`

@@ -222,15 +222,32 @@ func falBillingCredits(nanoUSD int64, multiplier float64) (float64, error) {
 
 func StartFalBillingWorker() {
 	falBillingWorkerOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for {
-				processDueFalBilling()
-				<-ticker.C
-			}
-		}()
+		for _, process := range []func(){processDueFalBilling, processDueFalImageBilling} {
+			go func() {
+				ticker := time.NewTicker(30 * time.Second)
+				defer ticker.Stop()
+				for {
+					process()
+					<-ticker.C
+				}
+			}()
+		}
 	})
+}
+
+func runFalBillingBatch[T any](batch []T, settle func(T)) {
+	slots := make(chan struct{}, 3)
+	var group sync.WaitGroup
+	for _, item := range batch {
+		group.Add(1)
+		go func(item T) {
+			defer group.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			settle(item)
+		}(item)
+	}
+	group.Wait()
 }
 
 func processDueFalBilling() {
@@ -245,25 +262,17 @@ func processDueFalBilling() {
 		if err != nil {
 			return
 		}
-		slots := make(chan struct{}, 3)
-		var group sync.WaitGroup
-		processed := 0
+		batch := make([]model.VideoTask, 0, len(tasks))
 		for _, task := range tasks {
-			if seen[task.ID] {
-				continue
+			if !seen[task.ID] {
+				seen[task.ID] = true
+				batch = append(batch, task)
 			}
-			seen[task.ID] = true
-			processed++
-			group.Add(1)
-			go func(task model.VideoTask) {
-				defer group.Done()
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				settleFalBillingTask(context.Background(), settings.Private.Channels, task)
-			}(task)
 		}
-		group.Wait()
-		if len(tasks) < 100 || processed == 0 {
+		runFalBillingBatch(batch, func(task model.VideoTask) {
+			settleFalBillingTask(context.Background(), settings.Private.Channels, task)
+		})
+		if len(tasks) < 100 || len(batch) == 0 {
 			return
 		}
 	}

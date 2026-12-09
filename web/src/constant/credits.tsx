@@ -22,7 +22,7 @@ export function CreditSymbol({ className, ...props }: ComponentProps<"span">) {
 export type ModelCreditCost = AdminModelCost;
 
 export function billingRuleUsesResolution(rule: AdminBillingRule | undefined) {
-    return rule === "per_image" || rule === "per_second_by_resolution" || rule === "per_second_plus_input_image" || rule === "fal_actual";
+    return rule === "per_image" || rule === "per_second_by_resolution" || rule === "per_second_plus_input_image" || rule === "fal_actual" || rule === "fal_actual_image";
 }
 
 function usesReviewedGeminiReserve(model: string) {
@@ -84,7 +84,7 @@ export function requestCreditCost(options: CreditEstimateOptions) {
     const rule = configuredBillingRule(options.modelCosts?.filter((item) => item.model === options.model) || []);
     if (isSeedAudioVideoTranslation(options.model) && rule !== "fal_actual_source_video") return null;
     const motionTransfer = options.videoPolicy?.mode === "motion_transfer";
-    const rate = modelCreditRate(options.modelCosts, options.model, rule === "per_image" ? options.imageResolution ?? options.resolution : options.resolution, motionTransfer);
+    const rate = modelCreditRate(options.modelCosts, options.model, rule === "per_image" || rule === "fal_actual_image" ? options.imageResolution ?? options.resolution : options.resolution, motionTransfer);
     if (motionTransfer) {
         if (!rate || !options.sourceVideoSeconds || !Number.isFinite(options.sourceVideoSeconds) || options.sourceVideoSeconds <= 0) return null;
         const offset = options.videoPolicy?.prechargeBasis === "estimated_output_duration" ? options.videoPolicy.outputDurationOffsetSeconds ?? 0 : 0;
@@ -99,6 +99,7 @@ export function requestCreditCost(options: CreditEstimateOptions) {
             const rounded = Math.round(credits * 100) / 100;
             return rounded > 0 && Number.isFinite(rounded) ? rounded : null;
         };
+        if (rule === "fal_actual_image") return round(rate.credits);
         if (rule === "per_request" || rule === "per_image") {
             if (options.imageUpscaleMaxInputs !== undefined) {
                 const inputCount = Number(options.count);

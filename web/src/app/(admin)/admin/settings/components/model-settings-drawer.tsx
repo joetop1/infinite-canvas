@@ -7,7 +7,7 @@ import { isImagePricingRule } from "@/lib/image-pricing";
 import type { ProviderModelMetadata } from "@/lib/openrouter-catalog";
 import type { ModelCapability } from "@/stores/use-config-store";
 import {
-    translateAdminModelDescription, type AdminBillingRule, type AdminImageBillingRule, type AdminImageUpscalePolicy,
+    translateAdminModelDescription, type AdminBillingRule, type AdminImageBillingRule, type AdminImageInputMode, type AdminImageUpscalePolicy,
     type AdminModelChannel, type AdminModelCost,
 } from "@/services/api/admin";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../pricing-rules";
 import { hasModelPriceResolution, priceResolutionKey, priceResolutionLabel } from "../official-price-sync";
 import { ImagePricingSettings } from "./image-pricing-settings";
+import { ImageInputSettings, imageInputOptions, imageInputPolicyError, makeImageInputPolicy } from "./image-input-settings";
 import type { ModelSettingsEdit } from "../model-settings-values";
 import type { ModelSettingsRow } from "./model-settings-list";
 
@@ -53,17 +54,24 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
     const metadata = channel?.modelMetadata?.[model];
     const initialPolicy = channel?.imageUpscalePolicies?.[model];
     const upscale = currentEdit?.upscale === undefined ? initialPolicy : currentEdit.upscale;
+    const imageInput = currentEdit?.imageInput === undefined ? channel?.imageInputPolicies?.[model] : currentEdit.imageInput;
     const capability: ModelCapability = currentEdit?.capability || row.channels.find(({ index }) => index === routing)?.category || "image";
     const allowsUpscale = capability === "image" && channel?.protocol === "fal" && channel.enabled && channel.strictContracts && !channel.parameterTranslation?.trim();
     const contract = metadata?.generation_contract;
+    const allowsImageInput = channel?.protocol === "fal" && channel.enabled && channel.strictContracts && !channel.parameterTranslation?.trim() &&
+        !channel.videoPolicies?.[model] && (contract?.status !== "ready" || contract.capability === "image");
     const officialResolutions = (contract?.bindings?.resolution?.values ?? []).filter((value): value is string => typeof value === "string");
+    const officialTasks = (contract?.bindings?.task?.values ?? []).filter((value): value is string => typeof value === "string");
     const selectableUpscale = [...new Set([...officialResolutions, ...(upscale?.resolutions ?? [])])].map((value) => ({ label: value, value }));
     const rule = modelBillingRule(rates, model);
+    const imageActual = rule === "fal_actual_image";
+    const allowsImageActual = !upscale && (Boolean(imageInput) || allowsImageInput && contract?.status === "ready" && contract.capability === "image");
     const regularPrice = rates.filter((rate) => !rate.resolution).at(-1);
     const tiers = rates.filter((rate) => rate.resolution && (!upscale || (rule === "per_image" && upscale.resolutions.some((resolution) => priceResolutionKey(resolution) === priceResolutionKey(rate.resolution)))));
     const hasTiers = !workflow && !row.motion && usesPriceTiers(rule, capability === "video");
-    const priceOptions = upscale && rule === "per_image"
-        ? upscale.resolutions.map((value) => ({ label: value, value: priceResolutionKey(value) }))
+    const policyResolutions = upscale && rule === "per_image" ? upscale.resolutions : imageActual && imageInput ? imageInput.resolutions : undefined;
+    const priceOptions = policyResolutions
+        ? policyResolutions.map((value) => ({ label: value, value: priceResolutionKey(value) }))
         : pricesForRule(rule);
     const actualPrice = regularPrice?.billingMode === "fal_actual" ? regularPrice : rates.find((rate) => rate.billingMode === "fal_actual");
     const defaultActive = activePriceRow(rates, model, "", row.motion);
@@ -74,6 +82,12 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
         setError("");
         const channelEdits = Object.values(edits);
         for (const edit of channelEdits) {
+            const inputError = edit.imageInput && imageInputPolicyError(edit.imageInput);
+            if (inputError) {
+                setTab("capability");
+                setError(inputError);
+                return;
+            }
             if (edit.upscale && (!edit.upscale.resolutions.length || !edit.upscale.resolutions.includes(edit.upscale.defaultResolution))) {
                 setTab("capability");
                 setError("请填写开放档位，再从中选一个默认档位");
@@ -102,7 +116,23 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                 return;
             }
         }
-        const nextRates = policies.length && rule === "per_image" ? rates.filter((rate) => rate.resolution || rate.credits > 0) : rates;
+        let nextRates = policies.length && rule === "per_image" ? rates.filter((rate) => rate.resolution || rate.credits > 0) : rates;
+        if (imageActual && imageInput) {
+            const resolutionKeys = imageInput.resolutions.map(priceResolutionKey);
+            if (rates.some((rate) => rate.resolution && !resolutionKeys.includes(priceResolutionKey(rate.resolution)))) {
+                setTab("pricing");
+                setError("请删除未开放分辨率的预扣档位");
+                return;
+            }
+            if (!regularPrice?.credits) {
+                if (!resolutionKeys.every((key) => rates.some((rate) => priceResolutionKey(rate.resolution) === key && rate.credits > 0))) {
+                    setTab("pricing");
+                    setError("请填写默认预扣，或为每个开放分辨率填写预扣金额");
+                    return;
+                }
+                nextRates = rates.filter((rate) => rate.resolution);
+            }
+        }
         const pricingError = modelPricingError(nextRates, () => row.motion);
         if (pricingError) {
             setTab("pricing");
@@ -133,6 +163,15 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
     const updatePolicy = (patch: Partial<AdminImageUpscalePolicy>) => {
         if (upscale) updateChannel({ upscale: { ...upscale, ...patch } });
     };
+    const chooseInput = (value: "existing" | "upscale" | AdminImageInputMode) => {
+        if (value === "upscale") {
+            updateChannel({ capability: "image", upscale: { maxInputImages: 1, resolutions: [], defaultResolution: "" }, ...(imageInput ? { imageInput: null } : {}) });
+        } else if (value === "existing") {
+            updateChannel({ ...(upscale ? { upscale: null } : {}), ...(imageInput ? { imageInput: null } : {}) });
+        } else {
+            updateChannel({ capability: "image", imageInput: makeImageInputPolicy(value, officialResolutions, contract?.bindings?.resolution?.default), ...(upscale ? { upscale: null } : {}) });
+        }
+    };
     const updatePrice = (key: string, changes: Partial<AdminModelCost>) => {
         const existing = key ? rates.find((rate) => rate.resolution === key) : regularPrice;
         const inherited = actualPrice ? { billingMode: actualPrice.billingMode, billingMultiplier: actualPrice.billingMultiplier, inputTokenCreditsPerMillion: actualPrice.inputTokenCreditsPerMillion } : {};
@@ -156,22 +195,24 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
         <Flex align="center" gap={8} wrap>
             {channel && <Tag>{channel.name || channel.protocol}</Tag>}
             {contract?.status === "ready" || (channel?.enabled && !channel.strictContracts) ? <Tag color="success">可用</Tag> : <Tag>{contract?.status === "syncing" ? "同步中" : "待适配"}</Tag>}
-            {contract?.reason && !upscale && <Typography.Text type="secondary">{contract.reason}</Typography.Text>}
+            {contract?.reason && !upscale && !imageInput && <Typography.Text type="secondary">{contract.reason}</Typography.Text>}
         </Flex>
     );
     const tabs = [
-        ...(!workflow ? [{
+        ...(!workflow && !pricingOnly ? [{
             key: "capability", label: "功能与参数", children: (
                 <Flex vertical gap={14}>
                     {limits}
                     <label className="flex flex-wrap items-center gap-3">模型类型
-                        <Select<ModelCapability> aria-label="模型类型" className="min-w-32" disabled={!channel || Boolean(upscale) || Boolean(channel.strictContracts && (channel.protocol === "fal" || contract?.status === "ready"))} value={capability} options={categories} onChange={(value) => updateChannel({ capability: value })} />
+                        <Select<ModelCapability> aria-label="模型类型" className="min-w-32" disabled={!channel || Boolean(upscale || imageInput) || Boolean(channel.strictContracts && (channel.protocol === "fal" || contract?.status === "ready"))} value={capability} options={categories} onChange={(value) => updateChannel({ capability: value })} />
                     </label>
-                    {(allowsUpscale || upscale) && (
+                    {(allowsUpscale || allowsImageInput || upscale || imageInput) && (
                         <label className="flex flex-wrap items-center gap-3">输入功能
-                            <Select aria-label="输入功能" className="min-w-44" value={upscale ? "upscale" : "existing"} options={[{ value: "existing", label: "沿用模型规范" }, { value: "upscale", label: "图片放大", disabled: !allowsUpscale }]} onChange={(value) => updateChannel(value === "upscale"
-                                ? { capability: "image", upscale: { maxInputImages: 1, resolutions: [], defaultResolution: "" } }
-                                : { upscale: null })} />
+                            <Select<"existing" | "upscale" | AdminImageInputMode> aria-label="输入功能" className="min-w-52" value={imageInput?.mode ?? (upscale ? "upscale" : "existing")} options={[
+                                { value: "existing", label: "沿用模型规范" },
+                                { value: "upscale", label: "图片放大", disabled: !allowsUpscale },
+                                ...imageInputOptions.map((option) => ({ ...option, disabled: !allowsImageInput })),
+                            ]} onChange={chooseInput} />
                         </label>
                     )}
                     {upscale && (
@@ -191,6 +232,7 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                             <Typography.Text type="secondary">调用预览 · 上传最多 {upscale.maxInputImages} 张图，默认放大到 {upscale.defaultResolution || "待选档位"}。</Typography.Text>
                         </Flex>
                     )}
+                    {imageInput && <ImageInputSettings policy={imageInput} officialResolutions={officialResolutions} officialTasks={officialTasks} onChange={(policy) => updateChannel({ imageInput: policy })} />}
                     {channel?.parameterTranslation && <Typography.Text type="secondary">该渠道已有自定参数，可在「私有配置 → 模型渠道」编辑高级设置。</Typography.Text>}
                 </Flex>
             ),
@@ -199,7 +241,7 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
             key: "pricing", label: "价格与计费", children: (
                 <Flex vertical gap={14}>
                     {!workflow && <label className="flex flex-wrap items-center gap-3">计费模板
-                        <Select<AdminBillingRule | ""> aria-label="计费模板" className="min-w-52" value={rule || ""} options={billingRuleOptionsForModel(model, row.channels.some(({ index }) => Boolean(channels[index]?.videoPolicies?.[model])), imagePricing, rule).map((option) => ({ ...option, disabled: option.disabled || Boolean(upscale && !["per_request", "per_image"].includes(option.value)) }))} onChange={(value) => {
+                        <Select<AdminBillingRule | ""> aria-label="计费模板" className="min-w-52" value={rule || ""} options={billingRuleOptionsForModel(model, row.channels.some(({ index }) => Boolean(channels[index]?.videoPolicies?.[model])), imagePricing, rule, allowsImageActual).map((option) => ({ ...option, disabled: option.disabled || Boolean(upscale && !["per_request", "per_image"].includes(option.value)) }))} onChange={(value) => {
                             if (isImagePricingRule(value)) setPricingTemplate(value);
                             else setRates(changeModelBillingRule(rates, model, value, row.motion));
                         }} />
@@ -214,7 +256,7 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                                 <Typography.Text type="secondary">{rule === "per_second_plus_input_image" || hasLegacyFee ? "输入图费 / 张" : ""}</Typography.Text>
                                 <span />
                                 {(!upscale || rule !== "per_image") && <>
-                                    <Typography.Text>{upscale?.defaultResolution || "默认价"}</Typography.Text>
+                                    <Typography.Text>{upscale?.defaultResolution || (imageActual ? "默认预扣" : "默认价")}</Typography.Text>
                                     <InputNumber aria-label="默认单价" className="!w-full" value={regularPrice?.credits ?? 0} disabled={!defaultActive} min={0} precision={2} onChange={(value) => updatePrice("", { credits: value ?? 0 })} />
                                     {(rule === "per_second_plus_input_image" || hasLegacyFee) ? <InputNumber aria-label="默认输入图费" className="!w-full" value={regularPrice?.inputImageCredits} min={0} precision={2} disabled={!defaultActive} onChange={(value) => updatePrice("", { inputImageCredits: value ?? 0 })} /> : <span />}
                                     <span />
@@ -236,16 +278,16 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                             {upscale && <Typography.Text type="secondary">这里填写本站售价。按 Token 收费的上游成本以实际账单为准。</Typography.Text>}
                         </>
                     )}
-                    {(actualPrice || rule === "fal_actual" || rule === "fal_actual_source_video") && (
+                    {(actualPrice || rule === "fal_actual" || rule === "fal_actual_source_video" || imageActual) && (
                         <label className="flex flex-wrap items-center gap-3">官方账单独立倍率
-                            <InputNumber aria-label="官方账单独立倍率" min={0.0001} max={1000} precision={4} value={actualPrice?.billingMultiplier} onChange={(value) => setRates(rates.map((rate) => ({ ...rate, billingMultiplier: value ?? undefined })))} />
-                            <Typography.Text type="secondary">单价用于预扣，最终按完整官方账单结算</Typography.Text>
+                            <InputNumber aria-label="官方账单独立倍率" min={0.0001} max={1000} precision={4} value={actualPrice?.billingMultiplier ?? (imageActual ? 1.5 : undefined)} onChange={(value) => setRates(rates.map((rate) => ({ ...rate, billingMultiplier: value ?? (imageActual ? 1.5 : undefined) })))} />
+                            <Typography.Text type="secondary">{imageActual ? "提交时按次预扣。Fal 账单到达后自动结算，多退少补。" : "单价用于预扣，最终按完整官方账单结算"}</Typography.Text>
                         </label>
                     )}
                 </Flex>
             ),
         },
-        {
+        ...(!pricingOnly ? [{
             key: "visibility", label: "简介与开放", children: (
                 <Flex vertical gap={12}>
                     <Flex align="center" gap={10}><Switch aria-label="在创作台开放" checked={published} onChange={setPublished} disabled={!published && !row.channels.some(({ index }) => channels[index]?.enabled)} />在创作台开放</Flex>
@@ -255,7 +297,7 @@ export function ModelSettingsDrawer({ row, channels, pricingOnly, token, imagePr
                     </>}
                 </Flex>
             ),
-        },
+        }] : []),
     ];
 
     return (

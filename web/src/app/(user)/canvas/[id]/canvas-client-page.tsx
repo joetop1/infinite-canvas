@@ -19,6 +19,7 @@ import { readMediaMetadata } from "@/lib/media-metadata";
 import { preferredVideoEditor } from "@/lib/video-editing";
 import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
 import { imageUpscaleContract } from "@/lib/image-model-capabilities";
+import { nativeImageContract, nativeImageInputError } from "@/lib/native-image";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
@@ -1457,7 +1458,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         if (configOnly && source.metadata) {
             const metadata = source.metadata;
             const keys = [
-                "generationMode", "model", "channelId", "workflowRef", "size", "quality", "imageOutputFormat", "count",
+                "generationMode", "model", "channelId", "workflowRef", "size", "quality", "imageOutputFormat", "imageTask", "imageTarget", "imageAspectRatio", "count",
                 "cameraControl", "excludeUpstreamText", "seconds", "vquality", "mode", "negativePrompt",
                 "multiShot", "shotType", "generateAudio", "characterOrientation", "watermark",
                 "audioVoice", "audioFormat", "audioSpeed", "audioInstructions",
@@ -3334,11 +3335,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return;
             }
 
-            const imageUpscale = mode === "image" && !workflowRef && imageUpscaleContract(modelMetadataForConfig(generationConfig, generationConfig.model, "image"));
+            const imageMetadata = mode === "image" && !workflowRef ? modelMetadataForConfig(generationConfig, generationConfig.model, "image") : undefined;
+            const imageUpscale = imageUpscaleContract(imageMetadata);
+            const nativeImage = nativeImageContract(imageMetadata);
+            if (nativeImage && isPanoramaNodeType(sourceNode?.type)) { message.warning("请在普通图片节点中使用此模型"); return; }
             const multiImageResults = mode === "image" && (imageUpscale || isKIESeedreamLayerDecompositionModel(generationConfig.model) || (generationConfig.channelMode === "remote" && usesMeteredImageLayers(generationConfig.model)));
             const overwriteExisting = (retry || effectiveConfig.nodeRegenerateBehavior === "overwrite") && sourceNode?.type === mode && !sourceNode.metadata?.isBatchRoot
                 && Boolean(sourceNode.metadata?.content || sourceNode.metadata?.clientTaskId)
-                && (workflowRef || !multiImageResults);
+                && (workflowRef || !multiImageResults && !nativeImage);
             const runningRequest = Symbol();
             runningRequestRef.current = runningRequest;
             setRunningNodeId(nodeId);
@@ -3350,10 +3354,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent) && !overwriteExisting;
             const generationContext = draftTaskId ? buildNodeGenerationContext(nodeId, [], [], prompt) : await hydrateNodeGenerationContext(
-                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, motionTransfer),
+                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, motionTransfer, Boolean(nativeImage)),
             );
             const effectivePrompt = generationContext.prompt.trim();
-            const requestPrompt = imageUpscale ? "" :
+            const requestPrompt = imageUpscale ? "" : nativeImage ? effectivePrompt :
                 mode === "video" || (mode === "image" && !isPanoramaNodeType(sourceNode?.type))
                     ? applyCameraPrompt(effectivePrompt, sourceNode?.metadata?.cameraControl)
                     : effectivePrompt;
@@ -3547,7 +3551,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
 
                 if (mode === "image") {
-                    const count = !workflowRef && multiImageResults ? 1 : getGenerationCount(generationConfig.count);
+                    const count = !workflowRef && (multiImageResults || nativeImage) ? 1 : getGenerationCount(generationConfig.count);
                     const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
                     const isImageNode = sourceNode?.type === CanvasNodeType.Image;
                     const isEmptyImageNode = isImageNode && (overwriteExisting || !sourceNode?.metadata?.content);
@@ -3557,11 +3561,18 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         isImageNode && sourceNode?.metadata?.content && !overwriteExisting
                             ? [{ id: sourceNode.id, name: `image-${sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, storageKey: sourceNode.metadata.storageKey }]
                             : [];
-                    const referenceImages = [...generationContext.referenceImages, ...sourceReference];
+                    const candidateImages = [...generationContext.referenceImages, ...sourceReference];
+                    const referenceImages = nativeImage ? [...new Map(candidateImages.map((image) => [image.id, image])).values()] : candidateImages;
+                    const sourceVideo = nativeImage?.mode === "video_to_image" ? generationContext.referenceVideos[0] : undefined;
+                    if (nativeImage) {
+                        const error = nativeImageInputError(nativeImage, { prompt: requestPrompt, imageCount: referenceImages.length, videos: generationContext.referenceVideos, task: generationConfig.imageTask });
+                        if (error) throw new Error(error);
+                    }
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
                     const generationMetadata = {
                         ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages),
-                        retryWithCurrentImageInputs: true,
+                        retryWithCurrentImageInputs: !nativeImage,
+                        imageSourceVideo: sourceVideo,
                     };
                     const parentConfig = NODE_DEFAULT_SIZE[isConfigNode ? CanvasNodeType.Config : isImageNode ? CanvasNodeType.Image : CanvasNodeType.Text];
                     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
@@ -3690,7 +3701,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             try {
                                 const task = await submitNodeTask(targetId, targetTaskIds[targetId], async (signal, onServerTask) => workflowRef
                                     ? await workflowImageTask(await submitCanvasWorkflowTask(workflowRef, generationConfig, "image", requestPrompt, referenceImages, [], [], targetId, projectId, targetTaskIds[targetId], () => onServerTask("workflow"), signal))
-                                    : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: projectId, clientTaskId: targetTaskIds[targetId] }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
+                                    : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: projectId, clientTaskId: targetTaskIds[targetId], video: sourceVideo }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
                                 if (!isNodeTaskActive(targetId, targetTaskIds[targetId])) return true;
                                 if (task.image_url || task.url) {
                                     setNodes((prev) => {
@@ -4396,6 +4407,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         activeChannelId: savedImageMetadata.channelId || effectiveConfig.imageChannelId,
                         quality: savedImageMetadata.quality || effectiveConfig.quality,
                         imageOutputFormat: savedImageMetadata.imageOutputFormat || "",
+                        imageTask: savedImageMetadata.imageTask,
+                        imageTarget: savedImageMetadata.imageTarget,
+                        imageAspectRatio: savedImageMetadata.imageAspectRatio,
                         size: isPanorama ? PANORAMA_IMAGE_SIZE : savedImageMetadata.size || effectiveConfig.size,
                         count: "1",
                     }
@@ -4417,9 +4431,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return null;
             });
             const imageUpscale = isCanvasImageNodeType(node.type) && !retryWorkflowRef && imageUpscaleContract(modelMetadataForConfig(generationConfig, generationConfig.model, "image"));
+            const nativeImage = isCanvasImageNodeType(node.type) && !retryWorkflowRef ? nativeImageContract(modelMetadataForConfig(generationConfig, generationConfig.model, "image")) : undefined;
             const prompt = (isPanorama ? savedImageMetadata?.panoramaFinalPrompt || "" : savedImageMetadata?.prompt || (useCurrentImageInputs ? "" : context?.prompt) || "").trim();
-            const requestPrompt = isPanorama ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
-            if (!prompt && !retryWorkflowRef && !motionTransfer && !imageUpscale && !(node.type === CanvasNodeType.Video && (isAutoDLConfig(generationConfig) || isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig)) || geminiVideoOperation(generationConfig.model, channelProtocolForConfig(generationConfig)) === "upscale"))) {
+            const requestPrompt = isPanorama || nativeImage ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
+            if (!prompt && !retryWorkflowRef && !motionTransfer && !imageUpscale && !nativeImage && !(node.type === CanvasNodeType.Video && (isAutoDLConfig(generationConfig) || isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig)) || geminiVideoOperation(generationConfig.model, channelProtocolForConfig(generationConfig)) === "upscale"))) {
                 message.warning("找不到提示词，无法重试");
                 return;
             }
@@ -4432,6 +4447,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return;
             }
             const retryImages = retryReferenceImages || [];
+            const sourceVideo = nativeImage?.mode === "video_to_image" ? savedImageMetadata?.imageSourceVideo ?? context?.referenceVideos[0] : undefined;
+            if (nativeImage) {
+                const error = nativeImageInputError(nativeImage, { prompt: requestPrompt, imageCount: retryImages.length, videos: sourceVideo ? [sourceVideo] : [], task: generationConfig.imageTask });
+                if (error) { message.warning(error); return; }
+            }
 
             const runningRequest = Symbol();
             runningRequestRef.current = runningRequest;
@@ -4489,7 +4509,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 const task = await submitNodeTask(retryTargetId, retryImageTaskId, async (signal, onServerTask) => retryWorkflowRef
                     ? await workflowImageTask(await submitCanvasWorkflowTask(retryWorkflowRef, generationConfig, "image", requestPrompt, useReferenceImages ? retryImages : [], [], [], retryTargetId, projectId, retryImageTaskId, () => onServerTask("workflow"), signal))
-                    : await createCanvasImageTask({ ...generationConfig, quality: isPanorama && generationConfig.quality === "auto" ? "medium" : generationConfig.quality }, requestPrompt, useReferenceImages ? retryImages : [], { signal, onServerTask, nodeId: node.id, sourceId: projectId, clientTaskId: retryImageTaskId }));
+                    : await createCanvasImageTask({ ...generationConfig, quality: isPanorama && generationConfig.quality === "auto" ? "medium" : generationConfig.quality }, requestPrompt, useReferenceImages ? retryImages : [], { signal, onServerTask, nodeId: node.id, sourceId: projectId, clientTaskId: retryImageTaskId, video: sourceVideo }));
                 if (!isNodeTaskActive(retryTargetId, retryImageTaskId)) return;
                 const generationMetadata = generationType && savedImageMetadata
                     ? { generationType, model: generationConfig.model, channelId: generationConfig.imageChannelId || generationConfig.activeChannelId, size: generationConfig.size, quality: generationConfig.quality, count: savedImageMetadata.count || 1, references: savedImageMetadata.references }
@@ -4850,7 +4870,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                         onMoveReference={moveNodeReference}
                                         videoFrameOptions={videoFrameOptionsByNodeId.get(panelNode.id) || []}
                                         videoResourceOptions={videoResourceOptionsByNodeId.get(panelNode.id) || []}
-                                        readVideoBillingInput={(prompt, motionTransfer) => buildNodeGenerationContext(panelNode.id, nodes, connections, prompt, motionTransfer)}
+                                        readVideoBillingInput={(prompt, motionTransfer, allImageMedia) => buildNodeGenerationContext(panelNode.id, nodes, connections, prompt, motionTransfer, allImageMedia)}
                                         onPromptChange={handleNodePromptChange}
                                         onConfigChange={handleConfigNodeChange}
                                         onGenerate={(nodeId, mode, prompt) => {
@@ -4877,7 +4897,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                         inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
                                         videoFrameOptions={videoFrameOptionsByNodeId.get(contentNode.id) || []}
                                         videoResourceOptions={videoResourceOptionsByNodeId.get(contentNode.id) || []}
-                                        readVideoBillingInput={(prompt, motionTransfer) => buildNodeGenerationContext(contentNode.id, nodes, connections, prompt, motionTransfer)}
+                                        readVideoBillingInput={(prompt, motionTransfer, allImageMedia) => buildNodeGenerationContext(contentNode.id, nodes, connections, prompt, motionTransfer, allImageMedia)}
                                         onConfigChange={handleConfigNodeChange}
                                         onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
                                         onGenerate={(nodeId) => {
@@ -5767,6 +5787,9 @@ function buildImageGenerationMetadata(type: CanvasImageGenerationType, config: A
         size: config.size,
         quality: config.quality,
         imageOutputFormat: config.imageOutputFormat || "",
+        imageTask: config.imageTask,
+        imageTarget: config.imageTarget,
+        imageAspectRatio: config.imageAspectRatio,
         count,
         references: references.map(referenceUrl).filter((url): url is string => Boolean(url)),
     };
@@ -5846,8 +5869,9 @@ async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
     if (!metadata.references?.length) return null;
     const references = await Promise.all(
         metadata.references.map(async (url, index) => {
-            const dataUrl = url.startsWith("image:") ? await resolveImageUrl(url, "") : url;
-            return dataUrl ? { id: `${index}`, name: `reference-${index}.png`, type: "image/png", dataUrl, storageKey: url.startsWith("image:") ? url : undefined } : null;
+            const storageKey = url.startsWith("image:") || url.startsWith("server:") ? url : undefined;
+            const dataUrl = storageKey ? await resolveImageUrl(storageKey, "") : url;
+            return dataUrl ? { id: `${index}`, name: `reference-${index}.png`, type: "image/png", dataUrl, storageKey } : null;
         }),
     );
     return references.every(Boolean) ? (references as ReferenceImage[]) : null;
@@ -6435,6 +6459,10 @@ function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefine
         textChannelId,
         audioChannelId,
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
+        imageTask: node?.metadata?.imageTask ?? config.imageTask,
+        imageTarget: node?.metadata?.imageTarget ?? config.imageTarget,
+        imageAspectRatio: node?.metadata?.imageAspectRatio ?? config.imageAspectRatio,
+        imageOutputFormat: node?.metadata?.imageOutputFormat ?? config.imageOutputFormat,
         size: isPanoramaNodeType(node?.type) ? PANORAMA_IMAGE_SIZE : node?.metadata?.size || (mode === "video" ? config.videoSize || defaultConfig.videoSize : config.size || defaultConfig.size),
         videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,

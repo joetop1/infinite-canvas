@@ -17,6 +17,9 @@ var explicitVideoResolutionPattern = regexp.MustCompile(`(?i)^(?:[1-9][0-9]*(?:p
 
 func explicitVideoBillingQuote(costs []model.ModelCost, channel model.ModelChannel, name, rule string, prepared []byte) (VideoBillingQuote, error) {
 	quote := VideoBillingQuote{BillingRule: rule}
+	if rule == model.BillingRuleFalActualImage {
+		return quote, fmt.Errorf("图片实际账单计费不能用于视频生成")
+	}
 	if rule == model.BillingRulePerImage {
 		return quote, fmt.Errorf("每张图片计费不能用于视频生成")
 	}

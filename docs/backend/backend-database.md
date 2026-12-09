@@ -32,6 +32,7 @@ description: 当前后端主要数据表与字段说明
 - `video_generation_logs`
 - `image_generation_logs`
 - `canvas_image_tasks`
+- `fal_image_billing_jobs`
 - `canvas_audio_tasks`
 - `comfy_bridges`
 - `comfy_bridge_requests`
@@ -296,6 +297,23 @@ S3/R2 与 WebDAV 共用的媒体文件索引表，不保存画布、素材列表
 | `completed_at` | string | 完成时间 |
 
 索引：`idx_canvas_image_tasks_user_source_node (user_id, source, source_id, node_id)`
+
+### fal_image_billing_jobs
+
+Fal 图片实际账单结算表。同步出图和画布图片任务共用。提交上游前，预扣、算力点流水和本表记录在同一事务提交。画布任务删除后，结算记录仍可继续查账。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 结算记录编号。画布任务按用户和任务编号生成唯一键 |
+| `user_id`、`related_id` | string | 付费用户和对应算力点流水关联编号 |
+| `model`、`channel_id` | string | 官方模型端点和渠道 |
+| `channel_fingerprint` | string | 用于核对原渠道和密钥，表内不存密钥 |
+| `upstream_request_id` | string / null | Fal 请求编号，唯一 |
+| `reserve_credits`、`multiplier` | decimal / float | 提交时的每次预扣点数与售价倍率 |
+| `status` | string | `reserved`、`pending`、`payment_due`、`settled`、`void` |
+| `next_check_at`、`error` | string | 下次查询时间及最近核对状态 |
+| `cost_nano_usd`、`final_credits`、`amount_due` | int64 / decimal / decimal | 官方账单金额、实际售价与待补扣点数 |
+| `created_at`、`updated_at`、`released_at`、`settled_at` | string | 创建、更新、预扣返还和结算时间 |
 
 ### canvas_audio_tasks
 

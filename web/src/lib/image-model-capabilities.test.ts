@@ -35,9 +35,9 @@ test("an approved upscaler uses the configured output choices and requires sourc
     assert.match(imageModelCapabilityError(metadata, { hasReferences: true, referenceCount: 3 }), /最多支持 2 张/);
     assert.match(imageModelCapabilityError(metadata, { hasReferences: true, panorama: true }), /原图比例/);
     assert.equal(imageModelCapabilityError(metadata, { hasReferences: true, referenceCount: 1 }), "");
-    assert.equal(imageModelCapabilityError(metadata, { allowMissingUpscaleInput: true }), "");
-    assert.match(imageModelCapabilityError(metadata, { allowMissingUpscaleInput: true, panorama: true }), /原图比例/);
+    assert.equal(imageModelCapabilityError(metadata, { forModelPicker: true }), "");
+    assert.match(imageModelCapabilityError(metadata, { forModelPicker: true, panorama: true }), /原图比例/);
     assert.match(imageModelCapabilityError({
         generation_contract: { ...metadata.generation_contract!, mode: undefined },
-    }, { allowMissingUpscaleInput: true }), /需要参考图片/);
+    }, { forModelPicker: true }), /需要参考图片/);
 });

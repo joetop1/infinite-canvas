@@ -34,15 +34,19 @@ export type NodeGenerationInput = {
     audio?: ReferenceAudio;
 };
 
-export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, motionTransfer = false): NodeGenerationContext {
+export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, motionTransfer = false, allImageMedia = false): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     const useConnectedImages = sourceNode?.type === CanvasNodeType.Config && (sourceNode.metadata?.generationMode ?? "image") === "image";
     const videoOptionsNode = useConnectedImages ? undefined : sourceNode;
     const videoTranslation = !sourceNode?.metadata?.workflowRef && isSeedAudioVideoTranslation(sourceNode?.metadata?.model || "");
+    const nativeMedia = allImageMedia ? {
+        referenceImages: inputs.flatMap(({ image }) => image ? [image] : []),
+        referenceVideos: inputs.flatMap(({ video }) => video ? [video] : []),
+    } : {};
     if (!motionTransfer && !videoTranslation && sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         const useReferenceOrder = connections.some((connection) => connection.toNodeId === nodeId && connection.referenceOrder !== undefined);
-        return buildComposerGenerationContext(inputs, prompt, videoOptionsNode, useConnectedImages, useReferenceOrder);
+        return { ...buildComposerGenerationContext(inputs, prompt, videoOptionsNode, useConnectedImages, useReferenceOrder), ...nativeMedia };
     }
 
     const advanced = buildCanvasVideoAdvancedContext(motionTransfer ? undefined : videoOptionsNode, inputs);
@@ -71,6 +75,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
+        ...nativeMedia,
     };
 }
 

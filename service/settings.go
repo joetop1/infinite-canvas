@@ -68,6 +68,9 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, err
 	}
 	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
+	if err := validateFalActualImageChannels(activePrices, settings.Private.Channels); err != nil {
+		return model.Settings{}, err
+	}
 	if err := validateImagePricingChannels(activePrices, settings.Private.Channels); err != nil {
 		return model.Settings{}, err
 	}
@@ -75,6 +78,9 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, err
 	}
 	if err := validateImageUpscalePolicies(settings.Private.Channels, normalizePrivateSetting(saved.Private).Channels, activePrices); err != nil {
+		return model.Settings{}, err
+	}
+	if err := validateImageInputPolicies(settings.Private.Channels, normalizePrivateSetting(saved.Private).Channels); err != nil {
 		return model.Settings{}, err
 	}
 	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))
@@ -250,6 +256,9 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 		setting.ModelChannel.ModelCosts[i].Model = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].Model)
 		setting.ModelChannel.ModelCosts[i].Resolution = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].Resolution)
 		setting.ModelChannel.ModelCosts[i].BillingRule = strings.TrimSpace(setting.ModelChannel.ModelCosts[i].BillingRule)
+		if setting.ModelChannel.ModelCosts[i].BillingRule == model.BillingRuleFalActualImage {
+			setting.ModelChannel.ModelCosts[i].BillingMultiplier = falImageBillingMultiplier(setting.ModelChannel.ModelCosts[i].BillingMultiplier)
+		}
 		if setting.ModelChannel.ModelCosts[i].Credits < 0 {
 			setting.ModelChannel.ModelCosts[i].Credits = 0
 		}

@@ -97,6 +97,11 @@ func ConsumeUserCredits(id string, credits float64, now string, log model.Credit
 		} else if debt {
 			return errors.New("算力点不足：还有官方账单待补扣，请充值后再试")
 		}
+		if _, actualImage := task.(*model.FalImageBillingJob); actualImage {
+			if err := checkFalImageBillingDebt(tx, id); err != nil {
+				return err
+			}
+		}
 		update := tx.Model(&model.User{}).Where("id = ? AND credits >= CAST(? AS DECIMAL(20,2))", id, credits).Updates(map[string]any{
 			"credits":    gorm.Expr("ROUND(credits - CAST(? AS DECIMAL(20,2)), 2)", credits),
 			"updated_at": now,

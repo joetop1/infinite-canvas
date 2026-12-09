@@ -81,7 +81,7 @@ export function ModelPicker({ config, value, channelId, capability, hasImageRefe
                 })),
         );
         const filtered = classifiedModels
-            .filter((item) => capability !== "image" || Boolean(mediaContractError(item.modelMetadata?.[item.model])) || !imageModelCapabilityError(item.modelMetadata?.[item.model], { hasReferences: hasImageReferences, panorama, allowMissingUpscaleInput: true }))
+            .filter((item) => capability !== "image" || Boolean(mediaContractError(item.modelMetadata?.[item.model])) || !imageModelCapabilityError(item.modelMetadata?.[item.model], { hasReferences: hasImageReferences, panorama, forModelPicker: true }))
             .filter((item) => !videoEditing || supportsVideoEditing(item.model, item.protocol || ""))
             .filter((item) => capability !== "video" || Boolean(mediaContractError(item.modelMetadata?.[item.model])) || !videoModelReferenceError(item.model, item.protocol || "", { hasImageReferences, hasVideoReferences, hasAudioReferences }, item.modelMetadata?.[item.model]));
         if (videoEditing || !workflowEnabled || !token) return filtered;

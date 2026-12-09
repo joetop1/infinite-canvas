@@ -51,6 +51,7 @@ function thumbnailURL(value?: string) {
 
 function modelPriceUnit(rule: AdminBillingRule | undefined, category: ModelCapability) {
     if (rule === "per_request") return "点 / 次";
+    if (rule === "fal_actual_image") return "点 / 次";
     if (rule === "per_image" || isImagePricingRule(rule)) return "点 / 张";
     if (rule === "fal_actual_source_video") return "点 / 源视频秒";
     if (rule || category === "video") return "点 / 秒";
@@ -68,7 +69,7 @@ function modelPrices(id: string, category: ModelCapability, rows: AdminModelCost
     const tierRows = rows.filter((row) => row.resolution?.trim());
     const hasInputImageFee = rule ? rule === "per_second_plus_input_image" : category === "video";
     const tiersRequired = billingRuleRequiresResolution(rule, tierRows.length > 0, id);
-    const prices: CatalogModel["prices"] = tiersRequired ? [] : [
+    const prices: CatalogModel["prices"] = tiersRequired || rule === "fal_actual_image" && !base ? [] : [
         { label: rule === "per_second" || rule === "fal_actual_source_video" ? "统一秒价" : "默认", credits: base?.credits ?? null, ...(hasInputImageFee && base?.inputImageCredits !== undefined ? { inputImageCredits: base.inputImageCredits } : {}) },
     ];
     if (rule ? billingRuleUsesResolution(rule) : category === "video") {
@@ -114,7 +115,7 @@ export function buildModelCatalog(settings: AdminPublicModelChannelSettings | un
                     const description = metadata?.description?.trim() || `支持${type}，可用参数与能力见下方标签。`;
                     const thumbnail = thumbnailURL(metadata?.thumbnail_url);
                     const tags = [...new Set([...(metadata?.tags || []), ...capabilityTags])];
-                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier, inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, vendor, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, ...(rule ? { billingRule: rule } : {}), ...(imagePricing ? { imagePricing: { inputImageCredits: imagePricing.inputImageCredits, maxOutputImages: imagePricing.maxOutputImages } } : {}), ...(motionTransfer ? { prechargeBasis: contract.prechargeBasis } : {}), priceUnit: modelPriceUnit(rule, category), prices: motionTransfer ? [{ label: "统一秒价", credits: motionNeedsPricing ? null : billing?.credits ?? null }] : modelPrices(id, category, costRows, rule) };
+                    return { ...(billing ? { billingMode: billing.billingMode, billingMultiplier: billing.billingMultiplier ?? (rule === "fal_actual_image" ? 1.5 : undefined), inputTokenCreditsPerMillion: billing.inputTokenCreditsPerMillion } : {}), key: `${channelKey}:${id}`, id, name, description, thumbnail, type, vendor, channel: channel.name || "云端渠道", channelKey, category, status, reason, tags, ...(rule ? { billingRule: rule } : {}), ...(imagePricing ? { imagePricing: { inputImageCredits: imagePricing.inputImageCredits, maxOutputImages: imagePricing.maxOutputImages } } : {}), ...(motionTransfer ? { prechargeBasis: contract.prechargeBasis } : {}), priceUnit: modelPriceUnit(rule, category), prices: motionTransfer ? [{ label: "统一秒价", credits: motionNeedsPricing ? null : billing?.credits ?? null }] : modelPrices(id, category, costRows, rule) };
                 });
         })
         .sort((a, b) => a.name.localeCompare(b.name, "zh-CN") || a.channel.localeCompare(b.channel, "zh-CN"));

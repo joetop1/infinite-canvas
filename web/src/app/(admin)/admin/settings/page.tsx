@@ -13,10 +13,10 @@ import { EditorView } from "@uiw/react-codemirror";
 import { activePriceRow, modelPricingError, normalizeModelCosts } from "./pricing-rules";
 import { ModelSettingsDrawer } from "./components/model-settings-drawer";
 import { buildModelSettingsRows, ModelSettingsList, type ModelSettingsRow } from "./components/model-settings-list";
-import { replaceSavedModelPrices, withPublishedModel, withSavedModelChannel, type ModelSettingsEdit } from "./model-settings-values";
+import { appliesInputPolicy, replaceSavedModelPrices, withModelInputPolicies, withPublishedModel, withSavedModelChannel, type ModelSettingsEdit } from "./model-settings-values";
 import { OfficialPriceSync } from "./components/official-price-sync";
 import { VideoPolicySettings } from "./components/video-policy-settings";
-import { reviewedVideoPriceOptions } from "./official-price-sync";
+import { priceResolutionKey, reviewedVideoPriceOptions } from "./official-price-sync";
 import { resolveAnnouncements } from "@/lib/announcements";
 import { AnnouncementSettingsFields } from "./components/announcement-settings-fields";
 import { resolveHomepage } from "@/lib/homepage";
@@ -114,6 +114,10 @@ export default function AdminSettingsPage() {
     const reviewedPriceOptions = useMemo(() => reviewedVideoPriceOptions(channels, publishedChannels), [channels, publishedChannels]);
     const reviewedImagePriceOptions = useMemo(() => reviewedVideoPriceOptions(channels, publishedChannels, "image"), [channels, publishedChannels]);
     const priceOptionsForModel = (model: string, rule?: AdminBillingRule) => {
+        if (rule === "fal_actual_image") {
+            const names = new Set(channels.flatMap((channel) => channel.modelMetadata?.[model]?.generation_contract?.bindings?.resolution?.values ?? []));
+            return [...names].filter((value): value is string => typeof value === "string").map((value) => ({ value: priceResolutionKey(value), label: value }));
+        }
         const reviewed = (rule === "per_image" ? reviewedImagePriceOptions : reviewedPriceOptions).get(model);
         return reviewed?.length ? reviewed : rule === "per_image" ? ["1k", "2k", "4k"].map((value) => ({ value, label: value.toUpperCase() })) : fallbackPriceResolutionOptions(model);
     };
@@ -223,17 +227,15 @@ export default function AdminSettingsPage() {
             const editedRoute = (settings: AdminSettings) => settings.private.channels?.findIndex((channel) => channel.id === editChannel?.id && channel.models.includes(edit.model)) ?? -1;
             let values = await fetchAdminSettings(token);
             let syncedMetadata: ModelMetadata[string] | undefined;
-            if (editChannel?.upscale !== undefined) {
+            if (editChannel && appliesInputPolicy(editChannel)) {
                 const index = editedRoute(values);
                 if (index < 0) throw new Error("该模型的渠道已变更，请刷新后再配置");
                 const channel = values.private.channels[index];
-                const imageUpscalePolicies = { ...channel.imageUpscalePolicies };
-                if (editChannel.upscale) imageUpscalePolicies[edit.model] = editChannel.upscale;
-                else delete imageUpscalePolicies[edit.model];
-                const catalog = await syncChannelContracts(token, { index, channel: { ...channel, imageUpscalePolicies, models: [edit.model] } });
+                const draftChannel = withModelInputPolicies(channel, edit.model, editChannel);
+                const catalog = await syncChannelContracts(token, { index, channel: { ...draftChannel, models: [edit.model] } });
                 syncedMetadata = catalog.modelMetadata[edit.model];
-                if (editChannel.upscale && syncedMetadata?.generation_contract?.status !== "ready") {
-                    throw new Error(syncedMetadata?.generation_contract?.reason || "官方图片放大规范尚未就绪");
+                if ((editChannel.upscale || editChannel.imageInput) && syncedMetadata?.generation_contract?.status !== "ready") {
+                    throw new Error(syncedMetadata?.generation_contract?.reason || "官方图片规范尚未就绪");
                 }
                 values = await fetchAdminSettings(token);
                 const latest = values.private.channels?.[editedRoute(values)];
@@ -256,13 +258,9 @@ export default function AdminSettingsPage() {
                 const index = editedRoute(values);
                 if (index < 0) throw new Error("该模型的渠道已变更，请刷新后再配置");
                 const previous = values.private.channels[index];
-                const channel = { ...previous };
+                const channel = withModelInputPolicies(previous, edit.model, editChannel);
                 if (editChannel.capability) channel.modelCapabilities = { ...channel.modelCapabilities, [edit.model]: editChannel.capability };
-                if (editChannel.upscale !== undefined) {
-                    const policies = { ...channel.imageUpscalePolicies };
-                    if (editChannel.upscale) policies[edit.model] = editChannel.upscale;
-                    else delete policies[edit.model];
-                    channel.imageUpscalePolicies = policies;
+                if (appliesInputPolicy(editChannel)) {
                     const { generation_contract } = syncedMetadata ?? {};
                     channel.modelMetadata = { ...channel.modelMetadata, [edit.model]: { ...channel.modelMetadata?.[edit.model], generation_contract } };
                 }
@@ -409,7 +407,7 @@ export default function AdminSettingsPage() {
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
-        const channel = normalizeChannel(isWorkflowProtocol(values.protocol) ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values } : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation"), modelMetadata: channelForm.getFieldValue("modelMetadata"), videoPolicies: channelForm.getFieldValue("videoPolicies"), imageUpscalePolicies: channelForm.getFieldValue("imageUpscalePolicies") });
+        const channel = normalizeChannel(isWorkflowProtocol(values.protocol) ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values } : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation"), modelMetadata: channelForm.getFieldValue("modelMetadata"), videoPolicies: channelForm.getFieldValue("videoPolicies"), imageUpscalePolicies: channelForm.getFieldValue("imageUpscalePolicies"), imageInputPolicies: channelForm.getFieldValue("imageInputPolicies") });
         if (channel.protocol === "runninghub" && (!channel.baseUrl.trim() || (!channel.apiKey.trim() && editingChannelIndex === null))) {
             message.error("请填写 RunningHub Base URL 和积分 API Key");
             return;
@@ -1463,6 +1461,7 @@ function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChan
         modelMetadata: item.modelMetadata || {},
         ...(item.protocol === "fal" && item.videoPolicies ? { videoPolicies: Object.fromEntries(Object.entries(item.videoPolicies).filter(([name]) => item.models?.includes(name))) } : {}),
         ...(item.protocol === "fal" && item.imageUpscalePolicies ? { imageUpscalePolicies: Object.fromEntries(Object.entries(item.imageUpscalePolicies).filter(([name]) => item.models?.includes(name))) } : {}),
+        ...(item.protocol === "fal" && item.imageInputPolicies ? { imageInputPolicies: Object.fromEntries(Object.entries(item.imageInputPolicies).filter(([name]) => item.models?.includes(name))) } : {}),
         strictContracts: item.strictContracts === true,
         parameterTranslation: item.parameterTranslation || "",
         uploadApiKey: item.uploadApiKey || "",

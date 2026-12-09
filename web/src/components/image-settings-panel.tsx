@@ -5,6 +5,7 @@ import { ConfigProvider, Switch } from "antd";
 
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { imageUpscaleFormats, imageUpscaleOptions, imageUpscaleResolution, isNanoBanana21Edit, nanoBanana21InputHint } from "@/lib/image-model-capabilities";
+import { nativeImageAllowsTarget, nativeImageContract, nativeImageFieldOptions, nativeImageFieldValue, type NativeImageContract } from "@/lib/native-image";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { channelProtocolForConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
@@ -44,6 +45,7 @@ type ImageSettingsPanelProps = {
     config: AiConfig;
     onConfigChange: (key: "quality" | "size" | "count", value: string) => void;
     onOutputFormatChange?: (format: string) => void;
+    onNativeConfigChange?: (key: NativeImageSettingKey, value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     showSize?: boolean;
@@ -53,7 +55,37 @@ type ImageSettingsPanelProps = {
     quickCount?: number;
 };
 
-export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChange, theme, showTitle = true, showSize = true, showCount = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
+type NativeImageSettingKey = "quality" | "imageOutputFormat" | "imageTask" | "imageTarget" | "imageAspectRatio";
+const nativeImageTaskLabels: Record<string, string> = { instance_segmentation: "实例分割", metric_depth: "深度图", surface_normals: "表面法线" };
+
+export function NativeImageOptions({ contract, config, onChange }: { contract: NativeImageContract; config: AiConfig; onChange: (key: NativeImageSettingKey, value: string) => void }) {
+    const fields = [
+        { field: "task", key: "imageTask", label: "分析任务" },
+        { field: "resolution", key: "quality", label: "输出分辨率" },
+        { field: "aspect_ratio", key: "imageAspectRatio", label: "宽高比" },
+        { field: "output_format", key: "imageOutputFormat", label: "输出格式" },
+    ] as const;
+    return <div className="grid gap-2 sm:grid-cols-2">
+        {fields.map(({ field, key, label }) => {
+            const options = nativeImageFieldOptions(contract, field);
+            if (!options.length) return null;
+            const selected = nativeImageFieldValue(contract, field, config[key]);
+            return <label key={field} className="grid gap-1 text-xs">
+                {label}
+                <select className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground" value={selected} onChange={(event) => onChange(key, event.target.value)}>
+                    {!selected && <option value="">默认</option>}
+                    {options.map((option) => <option key={option} value={option}>{field === "task" ? nativeImageTaskLabels[option] ?? option : option === "auto" ? "自动" : option}</option>)}
+                </select>
+            </label>;
+        })}
+        {nativeImageAllowsTarget(contract, config.imageTask) && <label className="grid gap-1 text-xs">
+            识别目标（可选）
+            <input type="text" className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground" value={config.imageTarget || ""} onChange={(event) => onChange("imageTarget", event.target.value)} placeholder="例如 画面中的人物" />
+        </label>}
+    </div>;
+}
+
+export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChange, onNativeConfigChange, theme, showTitle = true, showSize = true, showCount = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
     const metadata = modelMetadataForConfig(config, config.model, "image");
     const upscaleResolution = imageUpscaleResolution(metadata, config.quality);
@@ -61,6 +93,7 @@ export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChang
     const quality = upscaleResolution || config.quality || "auto";
     const nano = isNanoBanana21Edit(config.model, channelProtocolForConfig(config));
     const outputFormat = useConfigStore((state) => (onOutputFormatChange ? config : state.config).imageOutputFormat || "");
+    const native = nativeImageContract(metadata);
     const acceptedFormats = upscaleResolution ? ["", ...imageUpscaleFormats(metadata)] : nano ? ["", "png", "jpeg", "webp"] : ["", "png", "jpeg", "webp", "gif", "svg"];
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
@@ -76,6 +109,11 @@ export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChang
         const height = key === "height" ? next : dimensions.height;
         onConfigChange("size", `${alignDimension(width, snapDimensionToStep)}x${alignDimension(height, snapDimensionToStep)}`);
     };
+
+    if (native) return <div className={className} style={{ color: theme.node.text }}>
+        {showTitle && <div className="text-lg font-semibold">图像设置</div>}
+        <NativeImageOptions contract={native} config={config} onChange={onNativeConfigChange ?? ((key, value) => key === "quality" ? onConfigChange(key, value) : useConfigStore.getState().updateConfig(key, value))} />
+    </div>;
 
     return (
         <ImageSettingsTheme theme={theme}>

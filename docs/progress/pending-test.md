@@ -5,6 +5,10 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+- 下一版 Fal 图片模型支持「提示词＋参考图编辑」「单图＋图像感知任务」与「单段视频＋提示词生图」。在「系统设置 → 公开配置 → 模型管理」使用已有 Fal 渠道。选定模板、开放分辨率和默认分辨率后，可在「价格与计费」选「图片 · Fal 实际账单 × 倍率」，填写预扣金额，默认 1.5 倍。最终按该次 Fal 账单换算算力点，金额与预扣的差额自动退回或补扣。
+- 已用三个 Nano Banana 3 端点的公开官方规范核对输入映射，并用隔离 SQLite 与模拟 Fal 服务验证配置保存、重新读取、图片结果及账单结算。结算测试覆盖延迟账单、退款、补扣和重复处理。在隔离数据库中带入线上公开设置的 124 条原有价格记录，保存三个新模型前后的价格和计费规则逐条一致。真实生成与官方账单对账待上线验收。
+- 线上验收用 `google/nano-banana-3/edit` 的一张参考图＋提示词、`google/nano-banana-3/dense-perception` 的一张原图＋深度图任务和 `google/nano-banana-3/video-to-image` 的一段不超过 15 MB 的视频＋提示词，各生成一张。保存并刷新核对档位、预扣和 1.5 倍倍率。按三个 Fal 请求编号分别核对官方美元账单、算力点预扣和实际差额，最后比对上线前后的其他模型价格和规则。
+
 - v0.8.5-custom.25 已上线（c830819）。[GitHub 双架构构建](https://github.com/joetop1/infinite-canvas/actions/runs/48285903496) 通过，服务器拉取镜像并只更新画布容器。健康检查通过，容器重启数为 0，系统盘剩余约 19 GiB。生产数据库备份与上线后数据库均通过完整性检查。
 - 后台公开定价已核对 20 条分页、模型搜索、分辨率价格及计费方式。模型广场厂商、类型、功能和渠道筛选可组合使用，清除后恢复 93 条。生图工作台未上传原图时可用「Google」和「图片放大」定位 Nano Banana 3 Upsample。
 - `google/nano-banana-3/upsample` 保存后强制刷新回读为最多一张原图、仅开放并默认 2K、9.19 点／次。生图工作台发起一次实测，请求记录为一张 512×512 PNG 和 2K，Fal 原始返回 PNG 为 1024×1024，符合 Google 的小图放大档位规则。算力点流水只有一笔扣费，金额 9.19 点。[Google 输出尺寸规则](https://docs.cloud.google.com/gemini/platform/models/capabilities/upscale-images#supported-target-resolutions-and-input-guidelines)

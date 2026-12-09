@@ -17,18 +17,26 @@ export const billingRuleOptions: Array<{ value: AdminBillingRule | ""; label: st
     { value: "per_second_plus_input_image", label: "视频秒数＋输入图片" },
     { value: "fal_actual", label: "官方实际账单 × 倍率" },
     { value: "fal_actual_source_video", label: "源视频时长预扣 · 官方账单" },
+    { value: "fal_actual_image", label: "图片 · Fal 实际账单 × 倍率" },
 ];
 
-export function billingRuleOptionsForModel(model: string, configuredVideoPolicy = false, allowImagePricing = false, currentRule?: AdminBillingRule) {
+export function billingRuleOptionsForModel(model: string, configuredVideoPolicy = false, allowImagePricing = false, currentRule?: AdminBillingRule, allowActualImagePricing = false) {
     const sourceVideo = isSeedAudioVideoTranslation(model);
-    return billingRuleOptions.filter((option) => !isImagePricingRule(option.value) || allowImagePricing || currentRule === option.value).map((option) => ({
+    return billingRuleOptions.filter((option) => {
+        if (isImagePricingRule(option.value)) return allowImagePricing || currentRule === option.value;
+        if (option.value === "fal_actual_image") return allowActualImagePricing || currentRule === option.value;
+        return true;
+    }).map((option) => ({
         ...option,
-        disabled: isImagePricingRule(option.value) ? !allowImagePricing || configuredVideoPolicy || sourceVideo : option.value === "fal_actual_source_video" ? !sourceVideo : Boolean(option.value) && (sourceVideo || configuredVideoPolicy && option.value !== "fal_actual"),
+        disabled: isImagePricingRule(option.value) ? !allowImagePricing || configuredVideoPolicy || sourceVideo
+            : option.value === "fal_actual_image" ? !allowActualImagePricing || configuredVideoPolicy
+            : option.value === "fal_actual_source_video" ? !sourceVideo
+            : Boolean(option.value) && (sourceVideo || configuredVideoPolicy && option.value !== "fal_actual"),
     }));
 }
 
 function usesActualBilling(rule?: AdminBillingRule | "") {
-    return rule === "fal_actual" || rule === "fal_actual_source_video";
+    return rule === "fal_actual" || rule === "fal_actual_source_video" || rule === "fal_actual_image";
 }
 
 export function modelBillingRule(costs: AdminModelCost[], model: string) {
@@ -53,26 +61,29 @@ export function activePriceRow(costs: AdminModelCost[], model: string, resolutio
 export function priceUnit(rule?: AdminBillingRule, legacyVideo = false, actual = false) {
     if (rule === "per_image" || isImagePricingRule(rule)) return "点 / 张输出图";
     if (rule === "per_request") return "点 / 次";
+    if (rule === "fal_actual_image") return "点 / 次预扣";
     if (rule === "fal_actual_source_video") return "点 / 源视频秒";
     return rule || legacyVideo || actual ? "点 / 秒" : "点（原规则）";
 }
 
 export function changeModelBillingRule(costs: AdminModelCost[], model: string, rule: AdminBillingRule | "", motionTransfer = false) {
     const rates = costs.filter((rate) => rate.model === model);
-    const needsDefault = motionTransfer || !rates.length || rule === "per_request" || rule === "per_second" || rule === "fal_actual_source_video" || isImagePricingRule(rule);
+    const needsDefault = motionTransfer || !rates.length || rule === "per_request" || rule === "per_second" || rule === "fal_actual_source_video" || rule === "fal_actual_image" || isImagePricingRule(rule);
+    const imageMultiplier = rates.find((rate) => rate.billingRule === "fal_actual_image")?.billingMultiplier ?? 1.5;
     const current = needsDefault && !rates.some((rate) => !priceResolutionKey(rate.resolution)) ? [...costs, { model, credits: 0 }] : costs;
     return current.map((rate) => {
         if (rate.model !== model) return rate;
         const next = { ...rate, billingRule: rule || undefined };
         if (usesActualBilling(rule)) next.billingMode = "fal_actual";
-        else if (rule || rate.billingRule === "fal_actual_source_video") {
+        else if (rule || rate.billingRule === "fal_actual_source_video" || rate.billingRule === "fal_actual_image") {
             delete next.billingMode;
             delete next.billingMultiplier;
             delete next.inputTokenCreditsPerMillion;
         }
         if (rule && rule !== "per_second_plus_input_image") delete next.inputImageCredits;
         if (!isImagePricingRule(rule)) delete next.imagePricing;
-        if (motionTransfer || rule === "fal_actual_source_video") delete next.inputTokenCreditsPerMillion;
+        if (rule === "fal_actual_image") next.billingMultiplier = imageMultiplier;
+        if (motionTransfer || rule === "fal_actual_source_video" || rule === "fal_actual_image") delete next.inputTokenCreditsPerMillion;
         return next;
     });
 }
@@ -109,6 +120,7 @@ export function imagePricingError(rule: AdminImageBillingRule, pricing?: AdminIm
 
 export function officialPriceRuleError(costs: AdminModelCost[], row: OfficialPriceRow) {
     const rule = modelBillingRule(costs, row.model);
+    if (rule === "fal_actual_image") return "此模板按单次请求的 Fal 账单结算。预扣金额在「价格与计费」设置";
     if (isImagePricingRule(rule)) return "此模板使用已配置的图片像素价格，在图片计费配置中更新";
     const unit = row.unit.trim().toLowerCase();
     const seconds = ["second", "seconds", "video_second"].includes(unit);
@@ -159,6 +171,10 @@ export function modelPricingError(costs: AdminModelCost[], motionTransfer = (_mo
             if (!isSeedAudioVideoTranslation(model)) return `模型 ${model} 尚未适配源视频时长计费`;
             if (rates.some((rate) => (rate.inputTokenCreditsPerMillion ?? 0) !== 0)) return `模型 ${model} 的源视频时长模板无需配置输入 Token 参考价`;
             if (rates.some((rate) => rate.billingMultiplier !== rates[0].billingMultiplier)) return `模型 ${model} 的实际账单倍率必须一致`;
+        }
+        if (rule === "fal_actual_image") {
+            if (rates.some((rate) => (rate.inputTokenCreditsPerMillion ?? 0) !== 0)) return `模型 ${model} 的 Fal 图片实际账单无需配置 Token 参考价`;
+            if (rates.some((rate) => (rate.billingMultiplier ?? 1.5) !== (rates[0].billingMultiplier ?? 1.5))) return `模型 ${model} 的实际账单倍率必须一致`;
         }
         if (rule === "per_second_by_resolution" && !rates.some((rate) => priceResolutionKey(rate.resolution))) return `模型 ${model} 的分辨率秒价模板需要至少一个分辨率价格档`;
         if (rule) {

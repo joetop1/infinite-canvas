@@ -9,6 +9,7 @@ import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/compone
 import { canvasThemes } from "@/lib/canvas-theme";
 import { hasEnumImageSize, imageUpscaleResolution } from "@/lib/image-model-capabilities";
 import { imagePricingRuleForModel } from "@/lib/image-pricing";
+import { nativeImageContract, nativeImageFieldValue, nativeImageLabels } from "@/lib/native-image";
 import { isKIESeedreamLayerDecompositionModel } from "@/lib/kie-models";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -41,6 +42,7 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
     const imageResultCount = config.channelMode === "remote" && imagePricingRuleForModel(modelCosts, config.model) === "image_result_count";
     const layerDecomposition = isKIESeedreamLayerDecompositionModel(config.model);
     const metadata = modelMetadataForConfig(config, config.model, "image");
+    const native = nativeImageContract(metadata);
     const upscaleResolution = imageUpscaleResolution(metadata, quality);
     const effectiveShowSize = showSize && !upscaleResolution && !layerDecomposition && !(imageResultCount && hasEnumImageSize(metadata));
     const effectiveShowCount = showCount && !upscaleResolution && !layerDecomposition && !imageResultCount;
@@ -79,7 +81,7 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[180px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={buttonIcon || <Settings2 className="size-3.5" />} onClick={() => updateOpen(!open)}>
                     <span className="truncate">
-                        {effectiveShowSize ? (
+                        {native ? nativeImageFieldValue(native, "resolution", quality) || nativeImageLabels[native.mode] : effectiveShowSize ? (
                             <>
                                 {imageQualityLabel(quality)} · {imageSizeLabel(activeSize)}
                                 {effectiveShowCount ? <> · {count} 张</> : null}
@@ -147,7 +149,7 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" showSize={showSize} showCount={showCount} />
+            <ImageSettingsPanel config={config} onConfigChange={onConfigChange} onNativeConfigChange={onConfigChange} theme={theme} className="space-y-4" showSize={showSize} showCount={showCount} />
         </div>,
         document.body,
     );

@@ -88,11 +88,12 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 		return nil
 	}
 	switch rule {
-	case model.BillingRulePerRequest, model.BillingRulePerImage, model.BillingRulePerSecond, model.BillingRulePerSecondByResolution, model.BillingRulePerSecondPlusInputImage, model.BillingRuleFalActual, model.BillingRuleFalActualSourceVideo:
+	case model.BillingRulePerRequest, model.BillingRulePerImage, model.BillingRulePerSecond, model.BillingRulePerSecondByResolution, model.BillingRulePerSecondPlusInputImage, model.BillingRuleFalActual, model.BillingRuleFalActualSourceVideo, model.BillingRuleFalActualImage:
 	default:
 		return fail("不支持此计费规则")
 	}
-	if isFalActualBillingRule(rule) && strings.ContainsAny(name, "?#") {
+	actualImage := rule == model.BillingRuleFalActualImage
+	if (isFalActualBillingRule(rule) || actualImage) && strings.ContainsAny(name, "?#") {
 		return fail("官方账单计费需要不带查询参数的完整模型端点")
 	}
 	if rule == model.BillingRuleFalActualSourceVideo && !IsSeedAudioVideoTranslation(name) {
@@ -100,6 +101,7 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 	}
 	hasTiers := modelHasResolutionPrices(costs, name)
 	active, seen := 0, map[string]bool{}
+	imageMultiplier := 0.0
 	for _, price := range costs {
 		if price.Model != name {
 			continue
@@ -110,7 +112,19 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 		if math.IsNaN(price.Credits) || math.IsInf(price.Credits, 0) || price.Credits < 0 || math.IsNaN(price.InputImageCredits) || math.IsInf(price.InputImageCredits, 0) || price.InputImageCredits < 0 {
 			return fail("价格必须为有限的非负数")
 		}
-		if isFalActualBillingRule(rule) {
+		if actualImage {
+			multiplier := falImageBillingMultiplier(price.BillingMultiplier)
+			if price.BillingMode != model.BillingRuleFalActual || !validPricingMultiplier(multiplier) {
+				return fail("图片实际账单需要 fal_actual 账单模式和有效售价倍率")
+			}
+			if imageMultiplier != 0 && multiplier != imageMultiplier {
+				return fail("同一模型的账单售价倍率不一致")
+			}
+			imageMultiplier = multiplier
+			if math.IsNaN(price.InputTokenCreditsPerMillion) || math.IsInf(price.InputTokenCreditsPerMillion, 0) || price.InputTokenCreditsPerMillion < 0 {
+				return fail("输入 Token 参考价格无效")
+			}
+		} else if isFalActualBillingRule(rule) {
 			if price.BillingMode != model.BillingRuleFalActual || !validPricingMultiplier(price.BillingMultiplier) || math.IsNaN(price.InputTokenCreditsPerMillion) || math.IsInf(price.InputTokenCreditsPerMillion, 0) || price.InputTokenCreditsPerMillion < 0 {
 				return fail("官方账单规则需要 fal_actual 账单模式和有效售价倍率")
 			}

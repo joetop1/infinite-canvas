@@ -50,6 +50,10 @@ export type CanvasNodeMetadata = {
     size?: string;
     quality?: string;
     imageOutputFormat?: string;
+    imageTask?: string;
+    imageTarget?: string;
+    imageAspectRatio?: string;
+    imageSourceVideo?: import("@/types/media").ReferenceVideo;
     count?: number;
     seconds?: string;
     vquality?: string;

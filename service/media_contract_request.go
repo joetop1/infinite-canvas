@@ -39,6 +39,12 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 	if endpoint == "/videos" && entry.Description.Capability != "video" || strings.HasPrefix(endpoint, "/images/") && entry.Description.Capability != "image" {
 		return nil, fmt.Errorf("模型类型与当前生成任务不匹配")
 	}
+	if IsImageInputContractMode(entry.Description.Mode) {
+		if len(options) != 0 || !strings.HasPrefix(endpoint, "/images/") {
+			return nil, fmt.Errorf("请使用图片生成入口并移除模型名参数覆写")
+		}
+		return prepareConfiguredImageInput(entry, endpoint, body)
+	}
 	out := map[string]any{}
 	for key, raw := range entry.Properties {
 		if schema := effectiveContractSchema(raw, 0); schema != nil && schema.Default != nil {

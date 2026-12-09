@@ -89,6 +89,9 @@ export type AiConfig = {
     audioModels: string[];
     quality: string;
     imageOutputFormat?: string;
+    imageTask?: string;
+    imageTarget?: string;
+    imageAspectRatio?: string;
     size: string;
     videoSize: string;
     count: string;

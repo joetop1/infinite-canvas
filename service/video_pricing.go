@@ -20,6 +20,9 @@ func supportsActualVideoBilling(name string) bool {
 
 func configuredActualVideoBilling(costs []model.ModelCost, name string) bool {
 	rule := modelBillingRule(costs, name)
+	if rule == model.BillingRuleFalActualImage {
+		return false
+	}
 	return supportsActualVideoBilling(name) || rule == model.BillingRuleFalActual ||
 		rule == model.BillingRuleFalActualSourceVideo && IsSeedAudioVideoTranslation(name)
 }
@@ -50,7 +53,7 @@ func actualVideoBillingMultiplier(costs []model.ModelCost, name string) (float64
 // Only validated public pricing fields enter this user-facing error.
 func validateActualVideoModelCosts(costs []model.ModelCost) error {
 	for _, price := range costs {
-		if price.BillingMode == "" {
+		if price.BillingMode == "" || price.BillingRule == model.BillingRuleFalActualImage {
 			continue
 		}
 		if price.BillingMode != "fal_actual" || !configuredActualVideoBilling(costs, price.Model) || !validPricingMultiplier(price.BillingMultiplier) {
