@@ -81,6 +81,12 @@ func validateModelBillingRule(costs []model.ModelCost, name string) error {
 	if strings.TrimSpace(name) == "" {
 		return fail("计费规则需要明确的模型名称")
 	}
+	if IsImagePolicyBillingRule(rule) {
+		if _, err := imagePricingPolicy(costs, name, rule); err != nil {
+			return fail(err.Error())
+		}
+		return nil
+	}
 	switch rule {
 	case model.BillingRulePerRequest, model.BillingRulePerImage, model.BillingRulePerSecond, model.BillingRulePerSecondByResolution, model.BillingRulePerSecondPlusInputImage, model.BillingRuleFalActual, model.BillingRuleFalActualSourceVideo:
 	default:

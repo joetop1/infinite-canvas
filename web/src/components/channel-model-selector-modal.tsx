@@ -3,8 +3,8 @@
 import { channelModelIdError } from "@/lib/model-channel";
 import type { ModelMetadata, ChannelModelCatalog } from "@/lib/openrouter-catalog";
 
-import { ReloadOutlined } from "@ant-design/icons";
-import { App, Button, Checkbox, Flex, Input, Modal, Segmented, Space, Tabs, Typography } from "antd";
+import { DownOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { App, Button, Checkbox, Dropdown, Flex, Input, Modal, Segmented, Select, Space, Tabs, Typography } from "antd";
 import dynamic from "next/dynamic";
 import { useMemo, useState } from "react";
 import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
@@ -13,7 +13,7 @@ import { modelMatchesCapability, type ModelCapabilities, type ModelCapability } 
 type ModelSelectTabKey = "new" | "current";
 const ChannelParameterTranslationEditor = dynamic(() => import("@/components/channel-parameter-translation-editor").then((module) => module.ChannelParameterTranslationEditor), { ssr: false });
 const capabilityOptions: Array<{ label: string; value: ModelCapability }> = [
-    { label: "生图", value: "image" },
+    { label: "图片", value: "image" },
     { label: "视频", value: "video" },
     { label: "文本", value: "text" },
     { label: "音频", value: "audio" },
@@ -40,8 +40,10 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
     const [existing, setExisting] = useState(() => uniqueModels(models));
     const [selected, setSelected] = useState(() => uniqueModels(models));
     const [keyword, setKeyword] = useState("");
+    const [capabilityFilter, setCapabilityFilter] = useState<ModelCapability>();
     const [newModel, setNewModel] = useState("");
-    const [activeTab, setActiveTab] = useState<ModelSelectTabKey | "classification">("current");
+    const [activeTab, setActiveTab] = useState<ModelSelectTabKey>("current");
+    const [isClassifying, setIsClassifying] = useState(false);
     const [fetching, setFetching] = useState(false);
     const [saving, setSaving] = useState(false);
     const [syncing, setSyncing] = useState(false);
@@ -51,20 +53,23 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
     const [modelMetadata, setModelMetadata] = useState<ModelMetadata>(() => ({ ...channel?.modelMetadata }));
     const [descriptionDraft, setDescriptionDraft] = useState<{ model: string; original: string; description: string }>();
     const [translatingDescription, setTranslatingDescription] = useState(false);
-    const isClassifying = activeTab === "classification";
+    const remoteSearch = supportsOnlineSearch && (channel?.protocol === "fal" || channel?.protocol === "replicate");
     const groups = useMemo(() => buildModelGroups(source, existing), [source, existing]);
     const activeModels = useMemo(() => {
         const normalizedKeyword = keyword.trim().toLowerCase();
-        return (activeTab === "classification" ? selected : groups[activeTab]).filter((model) => `${model} ${modelLabel(model, channel)}`.toLowerCase().includes(normalizedKeyword));
-    }, [activeTab, channel, groups, keyword, modelLabel, selected]);
+        return (isClassifying ? selected : groups[activeTab]).filter((model) =>
+            `${model} ${modelLabel(model, channel)}`.toLowerCase().includes(normalizedKeyword) &&
+            (isClassifying || !capabilityFilter || modelMatchesCapability(model, capabilityFilter, channel?.protocol, modelCapabilities)),
+        );
+    }, [activeTab, capabilityFilter, channel, groups, isClassifying, keyword, modelCapabilities, modelLabel, selected]);
     const activeSelectedCount = activeModels.filter((model) => selected.includes(model)).length;
 
     const fetchModels = async () => {
-        const remoteSearch = supportsOnlineSearch && (channel?.protocol === "fal" || channel?.protocol === "replicate");
         if (remoteSearch && !keyword.trim()) {
             message.info("请输入模型名称或关键词，再搜索服务商的公开模型目录");
             return;
         }
+        setIsClassifying(false);
         setActiveTab("new");
         setFetching(true);
         try {
@@ -85,6 +90,7 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
             setSource(uniqueModels(fetchedModels));
             setSelected(current);
             setKeyword("");
+            setCapabilityFilter(undefined);
             setNewModel("");
             setActiveTab("new");
             message.success(`搜索到 ${fetchedModels.length} 个模型，请勾选后确认`);
@@ -101,6 +107,9 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
         setExisting((current) => uniqueModels([...current, model]));
         setSelected((current) => uniqueModels([...current, model]));
         setNewModel("");
+        setKeyword("");
+        setCapabilityFilter(undefined);
+        setIsClassifying(false);
         setActiveTab("current");
     };
 
@@ -179,12 +188,12 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
         <>
         <Modal
             title={
-                <Space size={12}>
+                <Flex align="baseline" gap={8} wrap>
                     选择渠道模型
                     <Typography.Text type="secondary">
                         已选择 {selected.length} / {uniqueModels([...source, ...existing]).length}
                     </Typography.Text>
-                </Space>
+                </Flex>
             }
             open
             width={960}
@@ -199,61 +208,74 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
             }
             destroyOnHidden
         >
-            <Flex vertical gap={14}>
-                <Flex gap={12} wrap>
-                    <Input.Search
-                        placeholder={supportsOnlineSearch && (channel?.protocol === "fal" || channel?.protocol === "replicate") ? "输入关键词，搜索服务商全部公开模型" : "搜索模型"}
-                        allowClear
-                        value={keyword}
-                        onChange={(event) => setKeyword(event.target.value)}
-                        onSearch={() => {
-                            if (supportsOnlineSearch && (channel?.protocol === "fal" || channel?.protocol === "replicate")) void fetchModels();
-                        }}
-                        style={{ flex: "1 1 260px" }}
-                    />
-                    <Space.Compact style={{ flex: "1 1 320px" }}>
-                        <Input value={newModel} placeholder={channel?.protocol === "autodl" ? "输入工作流 ID" : "输入模型名称"} onChange={(event) => setNewModel(event.target.value)} onPressEnter={addModel} />
-                        <Button onClick={addModel}>增加模型</Button>
-                        <Button icon={<ReloadOutlined />} loading={fetching} onClick={() => void fetchModels()}>
-                            {supportsOnlineSearch && (channel?.protocol === "fal" || channel?.protocol === "replicate") ? "在线搜索" : "拉取模型列表"}
+            <Flex vertical gap={12}>
+                <Flex gap={8} wrap>
+                    <Space.Compact style={{ flex: "2 1 280px" }}>
+                        <Input
+                            aria-label="搜索模型"
+                            placeholder="搜索模型名称或编号"
+                            prefix={<SearchOutlined />}
+                            allowClear
+                            value={keyword}
+                            onChange={(event) => setKeyword(event.target.value)}
+                            onPressEnter={() => { if (remoteSearch) void fetchModels(); }}
+                        />
+                        <Button icon={remoteSearch ? undefined : <ReloadOutlined />} loading={fetching} onClick={() => void fetchModels()}>
+                            {remoteSearch ? "在线搜索" : "拉取模型列表"}
                         </Button>
                     </Space.Compact>
+                    <Space.Compact style={{ flex: "1 1 220px" }}>
+                        <Input value={newModel} placeholder={channel?.protocol === "autodl" ? "输入工作流 ID" : "输入模型名称"} onChange={(event) => setNewModel(event.target.value)} onPressEnter={addModel} />
+                        <Button onClick={addModel}>增加模型</Button>
+                    </Space.Compact>
                 </Flex>
-                <Tabs
-                    activeKey={activeTab}
-                    styles={{ indicator: { display: isClassifying ? "none" : undefined } }}
-                    onChange={(key) => setActiveTab(key as ModelSelectTabKey)}
-                    items={[
-                        { key: "new", label: `新获取的模型 (${groups.new.length})` },
-                        { key: "current", label: `已有的模型 (${groups.current.length})` },
-                    ]}
-                />
-                <Flex justify="space-between" align="center" gap={12} wrap>
-                    <Typography.Text type="secondary">
-                        当前列表已选择 {activeSelectedCount} / {activeModels.length}
-                    </Typography.Text>
-                    <Space size={8}>
-                        {onSyncContracts ? <Button size="small" loading={syncing} disabled={!selected.length} onClick={() => void syncContracts()}>同步所选模型规范</Button> : null}
-                        <Button size="small" type={isClassifying ? "primary" : "default"} disabled={!selected.length} onClick={() => { setActiveTab("classification"); setKeyword(""); }}>
-                            模型分类设置
-                        </Button>
-                        <Button size="small" disabled={parameterTranslation === undefined} onClick={() => setIsTranslationOpen(true)}>
-                            自定传参转译
-                        </Button>
-                        <Button size="small" disabled={isClassifying || !activeModels.length || activeSelectedCount === activeModels.length} onClick={selectActiveModels}>
-                            全选当前列表
-                        </Button>
-                        <Button size="small" disabled={isClassifying || !activeSelectedCount} onClick={clearActiveModels}>
-                            取消当前列表
-                        </Button>
-                    </Space>
+                {isClassifying ? (
+                    <Flex gap={8} align="center" wrap>
+                        <Button size="small" type="link" onClick={() => setIsClassifying(false)}>返回模型列表</Button>
+                        <Typography.Text strong>模型分类设置</Typography.Text>
+                    </Flex>
+                ) : (
+                    <Tabs
+                        activeKey={activeTab}
+                        tabBarStyle={{ marginBottom: 0 }}
+                        onChange={(key) => setActiveTab(key as ModelSelectTabKey)}
+                        items={[
+                            { key: "current", label: `已有模型 (${groups.current.length})` },
+                            { key: "new", label: `新获取 (${groups.new.length})` },
+                        ]}
+                    />
+                )}
+                <Flex justify="space-between" align="center" gap={8} wrap>
+                    <Flex align="center" gap={8} wrap>
+                        {!isClassifying && <>
+                            <Select<ModelCapability> aria-label="按类型筛选" size="small" className="min-w-24" placeholder="全部类型" allowClear value={capabilityFilter} options={capabilityOptions} onChange={setCapabilityFilter} />
+                            <Dropdown autoFocus trigger={["click"]} menu={{ items: [
+                                { key: "select", label: "全选当前列表", disabled: !activeModels.length || activeSelectedCount === activeModels.length, onClick: selectActiveModels },
+                                { key: "clear", label: "取消当前列表", disabled: !activeSelectedCount, onClick: clearActiveModels },
+                            ] }}>
+                                <Button size="small" aria-haspopup="menu" icon={<DownOutlined />} iconPlacement="end">批量选择</Button>
+                            </Dropdown>
+                        </>}
+                        <Typography.Text type="secondary">
+                            {isClassifying ? `${activeModels.length} 个模型` : `当前列表已选 ${activeSelectedCount} / ${activeModels.length}`}
+                        </Typography.Text>
+                    </Flex>
+                    <Flex gap={8} align="center" wrap>
+                        {onSyncContracts && <Button size="small" loading={syncing} disabled={!selected.length} onClick={() => void syncContracts()}>同步所选模型规范</Button>}
+                        <Dropdown autoFocus trigger={["click"]} placement="bottomRight" menu={{ items: [
+                            { key: "classify", label: "模型分类设置", disabled: isClassifying || !selected.length, onClick: () => { setIsClassifying(true); setKeyword(""); } },
+                            { key: "translation", label: "自定传参转译", disabled: parameterTranslation === undefined, onClick: () => setIsTranslationOpen(true) },
+                        ] }}>
+                            <Button size="small" aria-haspopup="menu" icon={<DownOutlined />} iconPlacement="end">更多操作</Button>
+                        </Dropdown>
+                    </Flex>
                 </Flex>
                 <div style={{ maxHeight: 420, overflowY: "auto", scrollbarGutter: "stable", borderTop: "1px solid var(--ant-color-border-secondary)", paddingTop: 12 }}>
                     {activeModels.length ? (
-                        <div style={{ display: "grid", gridTemplateColumns: isClassifying ? "1fr" : "repeat(2, minmax(0, 1fr))", columnGap: 24, rowGap: 12, paddingRight: isClassifying ? 5 : 0 }}>
+                        <div className={`grid grid-cols-1 gap-x-6 gap-y-2 ${isClassifying ? "pr-1" : "md:grid-cols-2"}`}>
                             {activeModels.map((model) => isClassifying ? (
-                                <Flex key={model} justify="space-between" align="center" gap={16}>
-                                    <Typography.Text title={model} style={{ flex: 1, minWidth: 0, wordBreak: "break-all" }}>
+                                <Flex key={model} justify="space-between" align="center" gap={8} wrap>
+                                    <Typography.Text title={model} className="min-w-0 basis-full break-all sm:flex-1">
                                         {modelLabel(model, channel)}
                                     </Typography.Text>
                                     <Segmented
@@ -261,7 +283,7 @@ export function ChannelModelSelectorModal({ channel, supportsOnlineSearch = fals
                                         options={capabilityOptions}
                                         value={capabilityOptions.find((option) => modelMatchesCapability(model, option.value, channel?.protocol, modelCapabilities))?.value ?? ""}
                                         onChange={(value) => setModelCapabilities((current) => ({ ...current, [model]: value as ModelCapability }))}
-                                        style={{ flexShrink: 0 }}
+                                        className="max-w-full"
                                     />
                                     {descriptionButton(model)}
                                 </Flex>

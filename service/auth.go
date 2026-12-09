@@ -384,6 +384,18 @@ func RefundUserCredits(userID string, modelName string, credits float64, path st
 	return err
 }
 
+func RefundImageBillingDifference(userID, modelName string, credits float64, path string) error {
+	credits = normalizeCredits(credits)
+	if credits <= 0 {
+		return nil
+	}
+	extra, _ := json.Marshal(map[string]string{"model": modelName, "path": path})
+	return repository.RefundUserCreditsWithLog(model.CreditLog{
+		ID: newID("credit"), UserID: userID, Type: model.CreditLogTypeAIRefund,
+		Amount: credits, Remark: "图片计费预扣返还 " + modelName, Extra: string(extra), CreatedAt: now(),
+	})
+}
+
 func ListCreditLogs(q model.Query) (model.CreditLogList, error) {
 	logs, total, err := repository.ListCreditLogs(q)
 	if err != nil {

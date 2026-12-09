@@ -1,6 +1,9 @@
 "use client";
 
-import { isNanoBanana21Edit, nanoBanana21InputHint } from "@/lib/image-model-capabilities";
+import { hasEnumImageSize, imageModelCapabilityError, imageUpscaleContract, imageUpscaleOptions, imageUpscaleResolution, isNanoBanana21Edit, nanoBanana21InputHint } from "@/lib/image-model-capabilities";
+import { imagePricingRuleForModel, imagePricingSummary } from "@/lib/image-pricing";
+import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
+import type { AdminImageBillingRule } from "@/services/api/admin";
 import { channelProtocolForConfig } from "@/stores/use-config-store";
 
 import {
@@ -144,6 +147,7 @@ export default function ImagePage() {
     const { message, modal } = App.useApp();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const config = useConfigStore((state) => state.config);
+    const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
     const effectiveConfig = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
@@ -182,7 +186,11 @@ export default function ImagePage() {
     const effectiveConfigRef = useRef(effectiveConfig);
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
-    const canGenerate = Boolean(prompt.trim() || config.imageWorkflowRef);
+    const selectedMetadata = modelMetadataForConfig(effectiveConfig, model, "image");
+    const upscale = !config.imageWorkflowRef && imageUpscaleContract(selectedMetadata);
+    const canGenerate = upscale
+        ? !imageModelCapabilityError(selectedMetadata, { hasReferences: references.length > 0, referenceCount: references.length })
+        : Boolean(prompt.trim() || config.imageWorkflowRef);
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const pendingCount = results.filter((item) => item.status === "pending").length;
     const pendingLogCount = logs.filter((log) => log.status === "生成中" && log.task && !log.images.length).length;
@@ -1091,15 +1099,21 @@ export default function ImagePage() {
     };
 
     const buildRequestSnapshot = ({ promptText = prompt, referenceItems = references, taskCount = generationCount, configOverride, workflowRef = config.imageWorkflowRef }: { promptText?: string; referenceItems?: ReferenceImage[]; taskCount?: number; configOverride?: Partial<GenerationLogConfig>; workflowRef?: WorkflowRef | null } = {}) => {
-        const text = promptText.trim();
-        if (!text && !workflowRef) {
-            message.error("请输入生图提示词");
-            return null;
-        }
         const baseConfig = { ...effectiveConfig, ...configOverride };
         const requestModel = configOverride?.imageModel || configOverride?.model || model;
         const requestChannelId = resolveImageChannelId(baseConfig, requestModel, configOverride?.imageChannelId, configOverride?.activeChannelId, baseConfig.imageChannelId, baseConfig.activeChannelId);
         const requestConfig = { ...baseConfig, model: requestModel, imageModel: requestModel, activeChannelId: requestChannelId, imageChannelId: requestChannelId, count: "1" };
+        const metadata = modelMetadataForConfig(requestConfig, requestModel, "image");
+        const upscale = !workflowRef && imageUpscaleContract(metadata);
+        const text = upscale ? "" : promptText.trim();
+        const inputError = upscale
+            ? imageModelCapabilityError(metadata, { hasReferences: referenceItems.length > 0, referenceCount: referenceItems.length })
+            : !text && !workflowRef ? "请输入生图提示词" : "";
+        if (inputError) {
+            message.error(inputError);
+            return null;
+        }
+        const returnsLayers = !workflowRef && requestConfig.channelMode === "remote" && imagePricingRuleForModel(modelCosts, requestModel) === "image_result_count";
         if (workflowRef && !token) { message.warning("工作流生成请先登录"); return null; }
         if (!workflowRef && !isAiConfigReady(requestConfig, requestModel)) {
             message.warning("请先完成配置");
@@ -1109,7 +1123,7 @@ export default function ImagePage() {
         return {
             text,
             requestConfig,
-            displayConfig: buildGenerationLogConfig({ ...requestConfig, count: String(taskCount) }),
+            displayConfig: buildGenerationLogConfig({ ...requestConfig, count: String(returnsLayers || upscale ? 1 : taskCount) }),
             references: [...referenceItems],
             workflowRef: workflowRef || undefined,
         };
@@ -1483,7 +1497,25 @@ function WorkbenchPanel({
     uploadingCount: number;
 }) {
     const [bottomSettingsCollapsed, setBottomSettingsCollapsed] = useState(true);
-    const nano = isNanoBanana21Edit(model, channelProtocolForConfig({ ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId }));
+    const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
+    const modelConfig = { ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId };
+    const imagePricing = config.channelMode === "remote" && !config.imageWorkflowRef ? imagePricingRuleForModel(modelCosts, model) : undefined;
+    const nano = isNanoBanana21Edit(model, channelProtocolForConfig(modelConfig));
+    const metadata = !config.imageWorkflowRef ? modelMetadataForConfig(modelConfig, model, "image") : undefined;
+    const upscale = imageUpscaleContract(metadata);
+    const upscaleResolution = imageUpscaleResolution(metadata, config.quality);
+    const upscaleInputLimit = upscale?.bindings?.images?.maxItems ?? 1;
+    const excessUpscaleInputs = references.length - upscaleInputLimit;
+    const upscaleInputHint = upscale && (
+        <Typography.Text aria-live="polite" type={excessUpscaleInputs > 0 ? "danger" : "secondary"}>
+            {excessUpscaleInputs > 0
+                ? `已选择 ${references.length} 张原图，最多允许 ${upscaleInputLimit} 张。请移除 ${excessUpscaleInputs} 张后再试。`
+                : `上传原图并选择输出分辨率，每次最多放大 ${upscaleInputLimit} 张。`}
+        </Typography.Text>
+    );
+    const fixedImagesAPI = nano || Boolean(imagePricing) || Boolean(upscale);
+    const returnsLayers = imagePricing === "image_result_count";
+    const useDefaultSize = returnsLayers && hasEnumImageSize(modelMetadataForConfig(modelConfig, model, "image"));
 
     if (layout === "bottom") {
         return (
@@ -1491,7 +1523,7 @@ function WorkbenchPanel({
                 <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-stone-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
                     <div className="flex flex-col gap-3">
                         <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-                            <Input.TextArea
+                            {upscale ? <div className="py-2 text-sm">{upscaleInputHint}</div> : <Input.TextArea
                                 value={prompt}
                                 onChange={(event) => onPromptChange(event.target.value)}
                                 placeholder="描述你想生成的图片，可输入 @ 来指定参考图..."
@@ -1500,10 +1532,12 @@ function WorkbenchPanel({
                                 onPressEnter={(event) => {
                                     if (!event.shiftKey && canGenerate) onGenerate();
                                 }}
-                            />
+                            />}
                             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                                <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
-                                <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
+                                {!upscale ? <>
+                                    <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
+                                    <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
+                                </> : null}
                                 <Button title="我的素材" icon={<FolderPlus className="size-4" />} onClick={onOpenAssetPicker} />
                                 <Button
                                     title="参数配置"
@@ -1542,8 +1576,8 @@ function WorkbenchPanel({
                                     <Segmented
                                         size="small"
                                         className="canvas-config-mode !rounded-md !p-0.5 w-full"
-                                        value={nano ? "images" : config.apiMode}
-                                        disabled={nano}
+                                        value={fixedImagesAPI ? "images" : config.apiMode}
+                                        disabled={fixedImagesAPI}
                                         onChange={(value) => updateConfig("apiMode", value as "images" | "responses" | "chat")}
                                         options={[
                                             { value: "images", label: "images" },
@@ -1553,15 +1587,16 @@ function WorkbenchPanel({
                                     />
                                 </div>
                             </label>
-                            <QuickSelect label="尺寸" value={config.size || "auto"} options={imageSizeOptions} onChange={(value) => updateConfig("size", value)} />
-                            <QuickSelect label="质量" value={config.quality || "auto"} options={quickQualityOptions} onChange={(value) => updateConfig("quality", value)} />
-                            <QuickNumber label="数量" value={config.count || "1"} min={1} max={10} onChange={(value) => updateConfig("count", value)} />
+                            {!upscale && !useDefaultSize ? <QuickSelect label="尺寸" value={config.size || "auto"} options={imageSizeOptions} onChange={(value) => updateConfig("size", value)} /> : null}
+                            <QuickSelect label={upscale ? "输出分辨率" : "质量"} value={upscaleResolution || config.quality || "auto"} options={upscale ? imageUpscaleOptions(metadata).map((value) => ({ value, label: value })) : quickQualityOptions} onChange={(value) => updateConfig("quality", value)} />
+                            {!upscale && !returnsLayers ? <QuickNumber label="数量" value={config.count || "1"} min={1} max={10} onChange={(value) => updateConfig("count", value)} /> : null}
                             <ReferenceQuickActions references={references} onUploadReferences={onUploadReferences} />
                             <Button type="primary" className="h-11 min-w-28 rounded-xl hidden lg:inline-flex" icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
                                 {pendingCount ? `${pendingCount} 生成中` : "开始创作"}
                             </Button>
                         </div>
                         {nano ? <div className="mt-2 text-xs text-muted-foreground">{nanoBanana21InputHint}</div> : null}
+                        {imagePricing ? <div className="text-xs text-muted-foreground">{imagePricingSummary(imagePricing)}</div> : null}
                         {references.length || uploadingCount > 0 ? <ReferenceStrip className="mt-3" references={references} compact onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} /> : null}
                     </div>
                 </div>
@@ -1575,7 +1610,7 @@ function WorkbenchPanel({
                 <WorkbenchHeader currentLayout={currentLayout} onLayoutChange={onLayoutChange} />
             </div>
             <div className="thin-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
-                <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+                {!upscale ? <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
                     <div className="px-3 py-2">
                         <span className="font-medium text-sm">提示词</span>
                     </div>
@@ -1588,11 +1623,11 @@ function WorkbenchPanel({
                         </div>
                         <Input.TextArea value={prompt} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder="描述画面主体、风格、构图、光线和用途" />
                     </div>
-                </section>
+                </section> : null}
 
                 <section className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
                     <div className="flex items-center gap-2 px-3 py-2">
-                        <span className="font-medium text-sm">参考图</span>
+                        <span className="font-medium text-sm">{upscale ? "原图" : "参考图"}</span>
                         <Tag className="m-0 text-xs">{references.length}</Tag>
                     </div>
                     <div className="border-t border-stone-200 p-3 dark:border-stone-800 space-y-2">
@@ -1601,15 +1636,17 @@ function WorkbenchPanel({
                             <Button size="small" icon={<Upload className="size-3.5" />} onClick={onUploadReferences}>上传</Button>
                             <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={onOpenAssetPicker}>从素材库选择</Button>
                         </div>
+                        {upscale && <div className="text-xs">{upscaleInputHint}</div>}
                         <ReferenceStrip references={references} onRemoveReference={onRemoveReference} uploadingCount={uploadingCount} />
                     </div>
                 </section>
 
                 <div className="space-y-3">
-                    <GenerationSettings hasImageReferences={references.length > 0} config={config} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
+                    <GenerationSettings hasImageReferences={references.length > 0} config={config} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} imagePricing={imagePricing} />
                 </div>
             </div>
             <div className="shrink-0 border-t border-stone-200 p-4 dark:border-stone-800">
+                {imagePricing ? <div className="mb-2 text-xs text-muted-foreground">{imagePricingSummary(imagePricing)}</div> : null}
                 <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} disabled={!canGenerate} onClick={onGenerate}>
                     {pendingCount ? `继续提交（${pendingCount} 个生成中）` : "开始生成"}
                 </Button>
@@ -1997,9 +2034,13 @@ function CategoryCard({
     );
 }
 
-function GenerationSettings({ config, model, updateConfig, openConfigDialog, hasImageReferences }: { hasImageReferences: boolean; config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
+function GenerationSettings({ config, model, updateConfig, openConfigDialog, hasImageReferences, imagePricing }: { hasImageReferences: boolean; config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void; imagePricing?: AdminImageBillingRule }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const nano = isNanoBanana21Edit(model, channelProtocolForConfig({ ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId }));
+    const modelConfig = { ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId };
+    const upscale = !config.imageWorkflowRef && imageUpscaleContract(modelMetadataForConfig(modelConfig, model, "image"));
+    const fixedImagesAPI = isNanoBanana21Edit(model, channelProtocolForConfig(modelConfig)) || Boolean(imagePricing) || Boolean(upscale);
+    const returnsLayers = imagePricing === "image_result_count";
+    const useDefaultSize = returnsLayers && hasEnumImageSize(modelMetadataForConfig(modelConfig, model, "image"));
 
     return (
         <div className="space-y-3">
@@ -2014,8 +2055,8 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, has
                         <Segmented
                             size="small"
                             className="canvas-config-mode !rounded-md !p-0.5"
-                            value={nano ? "images" : config.apiMode}
-                            disabled={nano}
+                            value={fixedImagesAPI ? "images" : config.apiMode}
+                            disabled={fixedImagesAPI}
                             onChange={(value) => updateConfig("apiMode", value as "images" | "responses" | "chat")}
                             options={[
                                 { value: "images", label: "images" },
@@ -2026,7 +2067,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, has
                     </div>
                 </div>
             </section>
-            <ImageSettingsPanel config={{ ...config, model, activeChannelId: config.imageChannelId || config.activeChannelId }} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-3" maxCount={10} />
+            <ImageSettingsPanel config={config.imageWorkflowRef ? { ...modelConfig, model: "" } : modelConfig} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} showSize={!useDefaultSize} showCount={!returnsLayers} className="space-y-3" maxCount={10} />
         </div>
     );
 }

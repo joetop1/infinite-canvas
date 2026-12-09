@@ -82,6 +82,18 @@ test("input images are counted for the explicit surcharge and legacy estimates r
     assert.equal(requestCreditCost({ ...estimate, resolution: "1080", modelCosts: [...modelCosts, { ...modelCosts[0], resolution: "720" }] }), null);
 });
 
+test("native image upscaling estimates an exact valid source count within its configured limit", () => {
+    const model = "upscale-model";
+    const modelCosts = [{ model, resolution: "2k", credits: 7.5, billingRule: "per_image" as const }];
+    const estimate = { channelMode: "remote", model, modelCosts, imageResolution: "2K", count: 20 };
+    assert.equal(requestCreditCost(estimate), 112.5);
+    assert.equal(requestCreditCost({ ...estimate, imageUpscaleMaxInputs: 20 }), 150);
+    assert.equal(requestCreditCost({ ...estimate, imageUpscaleMaxInputs: 19 }), null);
+    assert.equal(requestCreditCost({ ...estimate, imageUpscaleMaxInputs: 20, count: 0 }), null);
+    const flatRate = [{ model, credits: 8, billingRule: "per_request" as const }];
+    assert.equal(requestCreditCost({ ...estimate, modelCosts: flatRate, imageUpscaleMaxInputs: 1, count: 1, requestCount: 10 }), 8);
+});
+
 test("an explicit official-bill rule previews the video reserve only", () => {
     const model = "google/gemini-omni-flash/v1.2/upscale";
     const modelCosts = [{ model, resolution: "4k", billingRule: "fal_actual" as const, billingMode: "fal_actual" as const, billingMultiplier: 1.5, credits: 20 }];

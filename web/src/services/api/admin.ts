@@ -203,6 +203,12 @@ export type AdminVideoModelPolicy = {
     officialPricing: { kind: "fal_video_token" | "fal_flat_seconds"; resolutions: string[] };
 };
 
+export type AdminImageUpscalePolicy = {
+    maxInputImages: number;
+    resolutions: string[];
+    defaultResolution: string;
+};
+
 export type AdminModelChannel = {
     strictContracts?: boolean;
     id: string;
@@ -214,6 +220,7 @@ export type AdminModelChannel = {
     modelCapabilities?: ModelCapabilities;
     modelMetadata?: ModelMetadata;
     videoPolicies?: Record<string, AdminVideoModelPolicy>;
+    imageUpscalePolicies?: Record<string, AdminImageUpscalePolicy>;
     parameterTranslation?: string;
     weight: number;
     timeout: number;
@@ -247,7 +254,16 @@ export type AdminPublicModelChannelSettings = {
     allowUserRemoteChannel: boolean;
 };
 
-export type AdminBillingRule = "per_request" | "per_image" | "per_second" | "per_second_by_resolution" | "per_second_plus_input_image" | "fal_actual" | "fal_actual_source_video";
+export type AdminImageBillingRule = "image_pixels" | "image_pixels_with_references" | "image_result_count";
+
+export type AdminBillingRule = "per_request" | "per_image" | "per_second" | "per_second_by_resolution" | "per_second_plus_input_image" | "fal_actual" | "fal_actual_source_video" | AdminImageBillingRule;
+
+export type AdminImagePricing = {
+    tiers: Array<{ maxPixels: number; credits: number; sizes?: string[] }>;
+    defaultSize?: string;
+    inputImageCredits?: number;
+    maxOutputImages?: number;
+};
 
 export type AdminModelCost = {
     model: string;
@@ -258,6 +274,7 @@ export type AdminModelCost = {
     billingMode?: "fal_actual";
     billingMultiplier?: number;
     inputTokenCreditsPerMillion?: number;
+    imagePricing?: AdminImagePricing;
 };
 
 export type AdminPublicModelChannelInfo = {

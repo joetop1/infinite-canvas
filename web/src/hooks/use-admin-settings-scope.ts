@@ -2,12 +2,15 @@
 
 import { useSyncExternalStore } from "react";
 
-export type AdminSettingsScope = "public" | "private";
+export type AdminSettingsConfigScope = "public" | "private";
+export type AdminSettingsScope = AdminSettingsConfigScope | "models";
 
 const scopeChangeEvent = "canvas-admin-settings-scope";
 
 function getScope(): AdminSettingsScope {
-    return window.location.hash === "#private" ? "private" : "public";
+    if (window.location.hash === "#private") return "private";
+    if (window.location.hash === "#models") return "models";
+    return "public";
 }
 
 function subscribeToScope(callback: () => void) {

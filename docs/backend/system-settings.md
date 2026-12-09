@@ -64,6 +64,18 @@ description: settings 表中 public 和 private 配置结构说明
 | `model` | string | 模型名称 |
 | `resolution` | string | 可选，视频分辨率；同一模型可配置多条分辨率覆盖单价，未匹配时使用该模型未设置分辨率的默认单价 |
 | `credits` | number | 图片每张、视频每秒、文本和音频每次调用预扣的算力点，最多保留两位小数 |
+| `billingRule` | string | 可选的计费模板。空值沿用该模型的原有计费规则 |
+| `imagePricing` | object | Fal 图片计费配置，随模型主行保存。模型渠道需启用统一模型适配 |
+
+在「公开配置 → 算力点定价」选择图片计费模板后，可配置 `imagePricing.tiers`。每档填写包含边界的 `maxPixels`、每张输出的 `credits` 和可选的官方尺寸枚举 `sizes`。结构化尺寸按提交的宽 × 高匹配最小满足的像素上限。默认枚举 `defaultSize` 用于 Fal 请求尺寸为空或为自动时。
+
+| 模板 | 计算方式 |
+| --- | --- |
+| `image_pixels` | 按像素档单价和输出张数计费 |
+| `image_pixels_with_references` | 每张输出另收 `inputImageCredits` × 参考图张数 |
+| `image_result_count` | 按 `maxOutputImages` 限制 Fal 的 `max_images`，输入图费每次收取一次，底图和所有返回图层各算一张 |
+
+预扣使用提交时的价格，完成后根据 Fal 返回的图片张数退还差额。档位价和输入图费最多保存四位小数，合计金额再四舍五入到两位小数。
 
 用户侧请求模式：
 
@@ -117,6 +129,7 @@ description: settings 表中 public 和 private 配置结构说明
 | `apiKey` | string | 渠道密钥 |
 | `models` | string[] | 该渠道可用模型 |
 | `parameterTranslation` | string | 渠道自定传参转译原文，按 `models` 中的真实模型名称配置；空值沿用默认调用 |
+| `imageUpscalePolicies` | object | 统一适配的 Fal 渠道按模型 ID 配置图片放大，包含 `maxInputImages`、`resolutions` 和 `defaultResolution` |
 | `weight` | number | 渠道权重；同一模型有多个可用渠道时按权重随机 |
 | `enabled` | boolean | 是否启用 |
 | `remark` | string | 备注 |
@@ -124,6 +137,8 @@ description: settings 表中 public 和 private 配置结构说明
 后端调用模型时，会从已启用、已配置 `baseUrl` 和 `apiKey`、且 `models` 包含目标模型的渠道中选择一个。
 
 公开渠道信息增加 `parameterTranslationModels: string[]`，只列出已配置生成请求且允许使用的模型名，供前端选择调用入口；不公开转译原文和密钥。个人渠道原文随用户 `modelConfig.channelTranslations` 保存，每项为 `{ channelId, parameterTranslation }`，与外部 `localChannels` 的 URL、密钥和模型配置分开。
+
+「模型管理」保存图片放大配置时按 Fal 官方规范校验 `image_urls` 和 `resolution`。只允许一张原图且只开放一个档位时可用按次价格。多图或多档位时按输出图片计价，每个开放档位都需设置单价。请求会按原图数预扣，再按实际返回图片数结算。
 
 `promptSync` 字段：
 

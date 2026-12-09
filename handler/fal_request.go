@@ -378,31 +378,80 @@ func copyFalImageResponse(w http.ResponseWriter, response *http.Response, reques
 	if !service.IsFalChannel(channel) || !isDirectImageEndpoint(logContext.Endpoint) {
 		return false
 	}
-	payload, _ := io.ReadAll(response.Body)
-	// 少数端点直接出图，不经过队列。
-	if urls := readDirectMediaURLs(payload, falImageURLKeys); len(urls) > 0 {
-		writeDirectImagesResponse(w, response.StatusCode, urls, logContext)
-		return true
-	}
-	submitted := decodeDirectQueuePayload(payload)
-	requestID := falRequestIDFromPayload(payload)
-	if requestID == "" {
-		writeDirectRawResponse(w, response, payload, logContext)
-		return true
-	}
-	imageURLs, message := awaitFalImageResult(request, channel, logContext.Model, requestID, submitted)
-	if message != "" {
+	fail := func(message string) bool {
 		if onFailure != nil {
 			onFailure()
 		}
 		writeDirectImageError(w, response.StatusCode, message, logContext)
 		return true
 	}
+	payload, readErr := io.ReadAll(response.Body)
+	if readErr != nil && logContext.settleImageCount != nil {
+		return fail("无法读取 Fal 图片结果")
+	}
+	// 少数端点直接出图，不经过队列。
+	imageURLs := readDirectMediaURLs(payload, falImageURLKeys)
+	if len(imageURLs) == 0 {
+		submitted := decodeDirectQueuePayload(payload)
+		requestID := falRequestIDFromPayload(payload)
+		if requestID == "" {
+			if logContext.settleImageCount != nil {
+				return fail("Fal 没有返回可核对的图片结果")
+			}
+			writeDirectRawResponse(w, response, payload, logContext)
+			return true
+		}
+		result, message := awaitFalImageResult(request, channel, logContext.Model, requestID, submitted)
+		if message != "" {
+			return fail(message)
+		}
+		payload = result
+		imageURLs = readDirectMediaURLs(payload, falImageURLKeys)
+	}
+	if logContext.settleImageCount != nil {
+		var err error
+		imageURLs, err = falSettledImageURLs(payload)
+		if err != nil {
+			return fail(err.Error())
+		}
+		credits, err := logContext.settleImageCount(len(imageURLs))
+		if err != nil {
+			return fail(err.Error())
+		}
+		logContext.Credits = credits
+		w.Header().Set(canvasAllImageResultsHeader, "true")
+	}
+	if len(imageURLs) == 0 {
+		return fail("Fal 任务已完成但没有返回图片地址")
+	}
 	writeDirectImagesResponse(w, response.StatusCode, imageURLs, logContext)
 	return true
 }
 
-func awaitFalImageResult(request *http.Request, channel model.ModelChannel, modelName string, requestID string, submitted map[string]any) ([]string, string) {
+// Fal's images array contains the complete deliverable, including the base
+// image and layers on Layerize. Its layers field repeats those same files.
+func falSettledImageURLs(payload []byte) ([]string, error) {
+	var result struct {
+		Images []struct {
+			URL string `json:"url"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(payload, &result); err != nil || len(result.Images) == 0 {
+		return nil, fmt.Errorf("Fal 没有返回可核对的图片结果")
+	}
+	urls := make([]string, 0, len(result.Images))
+	for _, image := range result.Images {
+		source := strings.TrimSpace(image.URL)
+		parsed, err := url.Parse(source)
+		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return nil, fmt.Errorf("Fal 图片结果包含无效的图片地址")
+		}
+		urls = append(urls, source)
+	}
+	return urls, nil
+}
+
+func awaitFalImageResult(request *http.Request, channel model.ModelChannel, modelName string, requestID string, submitted map[string]any) ([]byte, string) {
 	// 上游自己给的地址最准（嵌套模型 ID 的队列路径由它决定），但只接受同源地址。
 	statusTarget := firstNonEmpty(sameHostQueueURL(readDirectStringField(submitted, "status_url"), channel), falQueueActionURL(channel, modelName, requestID, "status"))
 	if statusTarget == "" {
@@ -422,11 +471,7 @@ func awaitFalImageResult(request *http.Request, channel model.ModelChannel, mode
 	if status >= http.StatusBadRequest {
 		return nil, readUpstreamAIErrorMessage(payload, status)
 	}
-	imageURLs := readDirectMediaURLs(payload, falImageURLKeys)
-	if len(imageURLs) == 0 {
-		return nil, "Fal 任务已完成但没有返回图片地址"
-	}
-	return imageURLs, ""
+	return payload, ""
 }
 
 // falVideoResponse 处理视频建任务与轮询两段响应。

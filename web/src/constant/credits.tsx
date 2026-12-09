@@ -68,6 +68,7 @@ type CreditEstimateOptions = {
     model: string;
     resolution?: string;
     imageResolution?: string;
+    imageUpscaleMaxInputs?: number;
     count?: string | number;
     requestCount?: string | number;
     seconds?: string | number;
@@ -99,6 +100,11 @@ export function requestCreditCost(options: CreditEstimateOptions) {
             return rounded > 0 && Number.isFinite(rounded) ? rounded : null;
         };
         if (rule === "per_request" || rule === "per_image") {
+            if (options.imageUpscaleMaxInputs !== undefined) {
+                const inputCount = Number(options.count);
+                if (!Number.isInteger(inputCount) || inputCount < 1 || inputCount > options.imageUpscaleMaxInputs) return null;
+                return round(rate.credits * (rule === "per_image" ? inputCount : 1));
+            }
             const quantity = Math.floor(Math.abs(Number(rule === "per_request" ? options.requestCount : options.count)));
             const count = Number.isFinite(quantity) ? Math.max(1, Math.min(15, quantity)) : 1;
             return round(rate.credits * count);

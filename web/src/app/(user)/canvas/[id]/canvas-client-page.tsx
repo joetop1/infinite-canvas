@@ -18,6 +18,7 @@ import { collectImageStorageKeys, deleteImagePreviews, deleteStoredImages, delet
 import { readMediaMetadata } from "@/lib/media-metadata";
 import { preferredVideoEditor } from "@/lib/video-editing";
 import { isSeedAudioVideoTranslation } from "@/lib/seed-audio-video-translation";
+import { imageUpscaleContract } from "@/lib/image-model-capabilities";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { geminiVideoOperation } from "@/lib/gemini-omni-video";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
@@ -52,6 +53,7 @@ import { isGrok2APITtsConfig } from "@/lib/grok-tts";
 import { isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
 import { isMiniMaxTtsConfig } from "@/lib/minimax-tts";
 import { isKIESeedreamLayerDecompositionModel } from "@/lib/kie-models";
+import { imagePricingRuleForModel } from "@/lib/image-pricing";
 import { IMAGE_MASK_EDIT_PROMPT_PREFIX } from "@/lib/image-reference-prompt";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "../constants";
 import { ActiveConnectionPath, ConnectionPath } from "../components/canvas-connections";
@@ -3332,9 +3334,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return;
             }
 
+            const imageUpscale = mode === "image" && !workflowRef && imageUpscaleContract(modelMetadataForConfig(generationConfig, generationConfig.model, "image"));
+            const multiImageResults = mode === "image" && (imageUpscale || isKIESeedreamLayerDecompositionModel(generationConfig.model) || (generationConfig.channelMode === "remote" && usesMeteredImageLayers(generationConfig.model)));
             const overwriteExisting = (retry || effectiveConfig.nodeRegenerateBehavior === "overwrite") && sourceNode?.type === mode && !sourceNode.metadata?.isBatchRoot
                 && Boolean(sourceNode.metadata?.content || sourceNode.metadata?.clientTaskId)
-                && (mode !== "image" || workflowRef || !isKIESeedreamLayerDecompositionModel(generationConfig.model));
+                && (workflowRef || !multiImageResults);
             const runningRequest = Symbol();
             runningRequestRef.current = runningRequest;
             setRunningNodeId(nodeId);
@@ -3349,7 +3353,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, motionTransfer),
             );
             const effectivePrompt = generationContext.prompt.trim();
-            const requestPrompt =
+            const requestPrompt = imageUpscale ? "" :
                 mode === "video" || (mode === "image" && !isPanoramaNodeType(sourceNode?.type))
                     ? applyCameraPrompt(effectivePrompt, sourceNode?.metadata?.cameraControl)
                     : effectivePrompt;
@@ -3543,7 +3547,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
 
                 if (mode === "image") {
-                    const count = !workflowRef && isKIESeedreamLayerDecompositionModel(generationConfig.model) ? 1 : getGenerationCount(generationConfig.count);
+                    const count = !workflowRef && multiImageResults ? 1 : getGenerationCount(generationConfig.count);
                     const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
                     const isImageNode = sourceNode?.type === CanvasNodeType.Image;
                     const isEmptyImageNode = isImageNode && (overwriteExisting || !sourceNode?.metadata?.content);
@@ -4412,9 +4416,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 if (!useCurrentImageInputs) throw error;
                 return null;
             });
+            const imageUpscale = isCanvasImageNodeType(node.type) && !retryWorkflowRef && imageUpscaleContract(modelMetadataForConfig(generationConfig, generationConfig.model, "image"));
             const prompt = (isPanorama ? savedImageMetadata?.panoramaFinalPrompt || "" : savedImageMetadata?.prompt || (useCurrentImageInputs ? "" : context?.prompt) || "").trim();
             const requestPrompt = isPanorama ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
-            if (!prompt && !retryWorkflowRef && !motionTransfer && !(node.type === CanvasNodeType.Video && (isAutoDLConfig(generationConfig) || isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig)) || geminiVideoOperation(generationConfig.model, channelProtocolForConfig(generationConfig)) === "upscale"))) {
+            if (!prompt && !retryWorkflowRef && !motionTransfer && !imageUpscale && !(node.type === CanvasNodeType.Video && (isAutoDLConfig(generationConfig) || isSeedAudioVideoTranslation(generationConfig.model, channelProtocolForConfig(generationConfig)) || geminiVideoOperation(generationConfig.model, channelProtocolForConfig(generationConfig)) === "upscale"))) {
                 message.warning("找不到提示词，无法重试");
                 return;
             }
@@ -6197,7 +6202,7 @@ function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: string, tas
     if (urls.length < 2) return updated;
     const supportsMultiOutput = task.source === "workflow"
         ? isCanvasImageNodeType(root.type)
-        : root.type === CanvasNodeType.Image && isKIESeedreamLayerDecompositionModel(task.model);
+        : root.type === CanvasNodeType.Image && supportsCanvasMultipleImageResults(task);
     if (!supportsMultiOutput) return updated;
     const childIds = canvasImageTaskChildIds(nodeId, task);
     const childNodes = urls.map((url, index): CanvasNodeData => {
@@ -6240,6 +6245,17 @@ function applyCanvasImageTaskUpdate(nodes: CanvasNodeData[], nodeId: string, tas
     ];
 }
 
+function usesMeteredImageLayers(model?: string) {
+    return imagePricingRuleForModel(useConfigStore.getState().publicSettings?.modelChannel.modelCosts, model) === "image_result_count";
+}
+
+function supportsCanvasMultipleImageResults(task: CanvasImageTask) {
+    if (isKIESeedreamLayerDecompositionModel(task.model)) return true;
+    if (task.userChannelId) return false;
+    const channel = useConfigStore.getState().publicSettings?.modelChannel.channels.find((item) => item.id === task.channelId);
+    return Boolean(task.model && imageUpscaleContract(channel?.modelMetadata?.[task.model])) || usesMeteredImageLayers(task.model);
+}
+
 function applyCanvasImageTaskConnections(connections: CanvasConnection[], nodeId: string, task: CanvasImageTask, batchRootId?: string) {
     if (task.source === "workflow" && batchRootId) {
         const resultPrefix = `${nodeId}-result-`;
@@ -6252,7 +6268,7 @@ function applyCanvasImageTaskConnections(connections: CanvasConnection[], nodeId
         const existing = new Set(next.map((connection) => `${connection.fromNodeId}:${connection.toNodeId}`));
         return [...next, ...childIds.flatMap((childId): CanvasConnection[] => existing.has(`${batchRootId}:${childId}`) ? [] : [{ id: `${batchRootId}-connection-${childId}`, fromNodeId: batchRootId, toNodeId: childId }])];
     }
-    if (task.source !== "workflow" && !isKIESeedreamLayerDecompositionModel(task.model)) return connections;
+    if (task.source !== "workflow" && !supportsCanvasMultipleImageResults(task)) return connections;
     const childIds = canvasImageTaskChildIds(nodeId, task);
     if (childIds.length < 2) return connections;
     const existing = new Set(connections.map((connection) => `${connection.fromNodeId}:${connection.toNodeId}`));

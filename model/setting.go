@@ -32,10 +32,19 @@ type ModelChannel struct {
 	WorkflowDir     string          `json:"workflowDir,omitempty"`
 	Workflows       []WorkflowEntry `json:"workflows,omitempty"`
 
-	ModelMetadata        map[string]json.RawMessage  `json:"modelMetadata,omitempty"`
-	ModelCapabilities    map[string]string           `json:"modelCapabilities,omitempty"`
-	ParameterTranslation string                      `json:"parameterTranslation,omitempty"`
-	VideoPolicies        map[string]VideoModelPolicy `json:"videoPolicies,omitempty"`
+	ModelMetadata        map[string]json.RawMessage    `json:"modelMetadata,omitempty"`
+	ModelCapabilities    map[string]string             `json:"modelCapabilities,omitempty"`
+	ParameterTranslation string                        `json:"parameterTranslation,omitempty"`
+	VideoPolicies        map[string]VideoModelPolicy   `json:"videoPolicies,omitempty"`
+	ImageUpscalePolicies map[string]ImageUpscalePolicy `json:"imageUpscalePolicies,omitempty"`
+}
+
+const MediaContractModeImageUpscale = "image_upscale"
+
+type ImageUpscalePolicy struct {
+	MaxInputImages    int      `json:"maxInputImages"`
+	Resolutions       []string `json:"resolutions"`
+	DefaultResolution string   `json:"defaultResolution"`
 }
 
 // VideoModelPolicy applies to one exact Fal endpoint in a system channel.
@@ -127,25 +136,42 @@ type WorkflowSummary struct {
 }
 
 const (
-	BillingRulePerRequest              = "per_request"
-	BillingRulePerImage                = "per_image"
-	BillingRulePerSecond               = "per_second"
-	BillingRulePerSecondByResolution   = "per_second_by_resolution"
-	BillingRulePerSecondPlusInputImage = "per_second_plus_input_image"
-	BillingRuleFalActual               = "fal_actual"
-	BillingRuleFalActualSourceVideo    = "fal_actual_source_video"
+	BillingRulePerRequest                = "per_request"
+	BillingRulePerImage                  = "per_image"
+	BillingRuleImagePixels               = "image_pixels"
+	BillingRuleImagePixelsWithReferences = "image_pixels_with_references"
+	BillingRuleImageResultCount          = "image_result_count"
+	BillingRulePerSecond                 = "per_second"
+	BillingRulePerSecondByResolution     = "per_second_by_resolution"
+	BillingRulePerSecondPlusInputImage   = "per_second_plus_input_image"
+	BillingRuleFalActual                 = "fal_actual"
+	BillingRuleFalActualSourceVideo      = "fal_actual_source_video"
 )
 
 // ModelCost 模型算力点配置。
 type ModelCost struct {
-	Model                       string  `json:"model"`
-	Resolution                  string  `json:"resolution,omitempty"`
-	Credits                     float64 `json:"credits"`
-	InputImageCredits           float64 `json:"inputImageCredits,omitempty"`
-	BillingRule                 string  `json:"billingRule,omitempty"`
-	BillingMode                 string  `json:"billingMode,omitempty"`
-	BillingMultiplier           float64 `json:"billingMultiplier,omitempty"`
-	InputTokenCreditsPerMillion float64 `json:"inputTokenCreditsPerMillion,omitempty"`
+	Model                       string              `json:"model"`
+	Resolution                  string              `json:"resolution,omitempty"`
+	Credits                     float64             `json:"credits"`
+	InputImageCredits           float64             `json:"inputImageCredits,omitempty"`
+	BillingRule                 string              `json:"billingRule,omitempty"`
+	BillingMode                 string              `json:"billingMode,omitempty"`
+	BillingMultiplier           float64             `json:"billingMultiplier,omitempty"`
+	InputTokenCreditsPerMillion float64             `json:"inputTokenCreditsPerMillion,omitempty"`
+	ImagePricing                *ImagePricingPolicy `json:"imagePricing,omitempty"`
+}
+
+type ImagePricingPolicy struct {
+	Tiers             []ImagePricingTier `json:"tiers"`
+	InputImageCredits float64            `json:"inputImageCredits,omitempty"`
+	MaxOutputImages   int                `json:"maxOutputImages,omitempty"`
+	DefaultSize       string             `json:"defaultSize,omitempty"`
+}
+
+type ImagePricingTier struct {
+	MaxPixels int64    `json:"maxPixels"`
+	Credits   float64  `json:"credits"`
+	Sizes     []string `json:"sizes,omitempty"`
 }
 
 // PublicModelChannelSetting 公开模型渠道配置。

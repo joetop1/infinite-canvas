@@ -4,7 +4,8 @@ import { type ReactNode, useState } from "react";
 import { ConfigProvider, Switch } from "antd";
 
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { isNanoBanana21Edit, nanoBanana21InputHint } from "@/lib/image-model-capabilities";
+import { imageUpscaleFormats, imageUpscaleOptions, imageUpscaleResolution, isNanoBanana21Edit, nanoBanana21InputHint } from "@/lib/image-model-capabilities";
+import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { channelProtocolForConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
@@ -54,9 +55,13 @@ type ImageSettingsPanelProps = {
 
 export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChange, theme, showTitle = true, showSize = true, showCount = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
-    const quality = config.quality || "auto";
+    const metadata = modelMetadataForConfig(config, config.model, "image");
+    const upscaleResolution = imageUpscaleResolution(metadata, config.quality);
+    const displayQualityOptions = upscaleResolution ? imageUpscaleOptions(metadata).map((value) => ({ value, label: value })) : qualityOptions;
+    const quality = upscaleResolution || config.quality || "auto";
     const nano = isNanoBanana21Edit(config.model, channelProtocolForConfig(config));
     const outputFormat = useConfigStore((state) => (onOutputFormatChange ? config : state.config).imageOutputFormat || "");
+    const acceptedFormats = upscaleResolution ? ["", ...imageUpscaleFormats(metadata)] : nano ? ["", "png", "jpeg", "webp"] : ["", "png", "jpeg", "webp", "gif", "svg"];
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
     const selectedAspect = aspectOptions.find((item) => (item.size || item.value) === activeSize || item.value === activeSize);
@@ -86,16 +91,16 @@ export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChang
                 {showTitle ? <div className="text-lg font-semibold">图像设置</div> : null}
                 {nano ? <div className="text-xs leading-5" style={{ color: theme.node.muted }}>{nanoBanana21InputHint}</div> : null}
                 <div className="space-y-2.5">
-                    <SettingTitle color={theme.node.muted}>质量</SettingTitle>
+                    <SettingTitle color={theme.node.muted}>{upscaleResolution ? "输出分辨率" : "质量"}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {qualityOptions.map((item) => (
+                        {displayQualityOptions.map((item) => (
                             <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
                                 {item.label}
                             </OptionPill>
                         ))}
                     </div>
                 </div>
-                {showSize ? (
+                {showSize && !upscaleResolution ? (
                     <>
                         <div className="space-y-2.5">
                             <div className="flex items-center justify-between gap-3">
@@ -135,17 +140,17 @@ export function ImageSettingsPanel({ config, onConfigChange, onOutputFormatChang
                         </div>
                     </>
                 ) : null}
-                <div className="space-y-2.5">
+                {acceptedFormats.length > 1 ? <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>输出格式</SettingTitle>
                     <div className="grid grid-cols-3 gap-2.5">
-                        {(nano ? ["", "png", "jpeg", "webp"] : ["", "png", "jpeg", "webp", "gif", "svg"]).map((format) => (
-                            <OptionPill key={format} selected={(nano && !["", "png", "jpeg", "webp"].includes(outputFormat) ? "" : outputFormat) === format} theme={theme} onClick={() => onOutputFormatChange ? onOutputFormatChange(format) : useConfigStore.getState().updateConfig("imageOutputFormat", format)}>
+                        {acceptedFormats.map((format) => (
+                            <OptionPill key={format} selected={(acceptedFormats.includes(outputFormat) ? outputFormat : "") === format} theme={theme} onClick={() => onOutputFormatChange ? onOutputFormatChange(format) : useConfigStore.getState().updateConfig("imageOutputFormat", format)}>
                                 {format ? imageFormatLabel(format) : "默认"}
                             </OptionPill>
                         ))}
                     </div>
-                </div>
-                {showCount ? (
+                </div> : null}
+                {showCount && !upscaleResolution ? (
                     <div className="space-y-2.5">
                         <SettingTitle color={theme.node.muted}>生成张数</SettingTitle>
                         <div className="grid grid-cols-4 gap-2.5">

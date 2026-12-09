@@ -132,6 +132,24 @@ func RefundUserCredits(id string, credits float64, now string) (model.User, bool
 	return refundUserCredits(db, id, credits, now)
 }
 
+func RefundUserCreditsWithLog(log model.CreditLog) error {
+	db, err := DB()
+	if err != nil {
+		return err
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		user, found, err := refundUserCredits(tx, log.UserID, log.Amount, log.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return gorm.ErrRecordNotFound
+		}
+		log.Balance = user.Credits
+		return tx.Create(&log).Error
+	})
+}
+
 func refundUserCredits(db *gorm.DB, id string, credits float64, now string) (model.User, bool, error) {
 	if credits <= 0 {
 		return findUser(db, "id = ?", id)

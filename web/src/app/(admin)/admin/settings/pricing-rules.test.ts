@@ -2,11 +2,36 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { seedAudioVideoTranslationModel } from "@/lib/seed-audio-video-translation";
 import type { AdminModelCost, OfficialPriceRow } from "@/services/api/admin";
-import { activePriceRow, billingRuleOptionsForModel, changeModelBillingRule, modelPricingError, normalizeModelCosts, officialPriceRuleError, priceUnit, usesPriceTiers } from "./pricing-rules";
+import { activePriceRow, billingRuleOptionsForModel, changeModelBillingRule, configureImagePricing, imagePricingError, modelPricingError, normalizeModelCosts, officialPriceRuleError, priceUnit, usesPriceTiers } from "./pricing-rules";
 import { applyOfficialPrices, priceRowKey } from "./official-price-sync";
 
 const second: OfficialPriceRow = { model: "model", resolution: "", unit: "seconds", usd: .1, canApply: true, source: "https://fal.ai/models/model" };
 const rule = (billingRule: AdminModelCost["billingRule"]): AdminModelCost[] => [{ model: "model", credits: 10, billingRule }];
+
+test("image pricing templates round-trip exact Seedream rates and preserve old model prices", () => {
+    const text = "bytedance/seedream/v5.5/text-to-image";
+    const edit = "bytedance/seedream/v5.5/edit";
+    const layerize = "bytedance/seedream/v5.5/layerize";
+    const old: AdminModelCost = { model: "old", resolution: "720", credits: 15, billingRule: "per_second_by_resolution" };
+    const policy = { tiers: [{ maxPixels: 2601123, credits: 4.5, sizes: ["auto_1K", "auto_1.5K"] }, { maxPixels: 4624220, credits: 7.875, sizes: ["auto_2K"] }, { maxPixels: 8294400, credits: 17.775 }], defaultSize: "auto_2K" };
+    const layered = { tiers: [{ maxPixels: 2610000, credits: 4.5 }, { maxPixels: 4624220, credits: 6.075, sizes: ["auto_2K"] }], defaultSize: "auto_2K", maxOutputImages: 3, inputImageCredits: 1.8 };
+    const current: AdminModelCost[] = [{ model: text, resolution: "1k", credits: 0, billingRule: "per_image" }, old];
+    let next = configureImagePricing(current, text, "image_pixels", policy);
+    next = configureImagePricing(next, edit, "image_pixels_with_references", { ...policy, inputImageCredits: 1.8 });
+    next = configureImagePricing(next, layerize, "image_result_count", layered);
+    assert.equal(next[1], old);
+    assert.equal(next[0].credits, 0);
+    assert.equal(activePriceRow(next, text, "1k"), false);
+    assert.equal(usesPriceTiers("per_image"), true);
+    assert.equal(modelPricingError(next), "");
+    assert.deepEqual(normalizeModelCosts(JSON.parse(JSON.stringify(next))), next.map((row) => ({ ...row, resolution: row.resolution || "" })));
+    assert.match(officialPriceRuleError(next, { ...second, model: text, unit: "image" }), /图片像素价格/);
+    assert.equal(billingRuleOptionsForModel(text).some((option) => option.value === "image_pixels"), false);
+    assert.equal(billingRuleOptionsForModel(text, false, true).find((option) => option.value === "image_pixels")?.disabled, false);
+    assert.equal(changeModelBillingRule(next, text, "per_image").find((row) => row.model === text && !row.resolution)?.imagePricing, undefined);
+    assert.match(imagePricingError("image_result_count", { ...layered, maxOutputImages: 101 }), /上限/);
+    assert.match(imagePricingError("image_pixels", { ...policy, defaultSize: "auto" }), /默认官方尺寸/);
+});
 
 test("explicit template changes preserve all amounts/tiers and do not alter other models", () => {
     const current: AdminModelCost[] = [{ model: "model", credits: 8, billingMode: "fal_actual", billingMultiplier: 1.8, inputTokenCreditsPerMillion: 200, inputImageCredits: 2 }, { model: "model", resolution: "4k", credits: 32, billingMode: "fal_actual", billingMultiplier: 1.8 }, { model: "other", credits: 0 }];

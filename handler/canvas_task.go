@@ -28,6 +28,8 @@ import (
 	"github.com/tigerowo/infinite-canvas/service"
 )
 
+const canvasAllImageResultsHeader = "X-Canvas-All-Image-Results"
+
 func StopCanvasTask(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok {
@@ -263,7 +265,7 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 	task.StartedAt = current
 	task, _ = service.SaveCanvasImageTask(task)
 
-	payload, status, responseContentType, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
+	payload, status, responseHeaders, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
 		if progress > task.Progress {
 			task.Progress = min(progress, 99)
 			task, _ = service.SaveCanvasImageTask(task)
@@ -276,6 +278,7 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 		saveFailedCanvasImageTask(task, err.Error(), err.Error())
 		return
 	}
+	responseContentType := responseHeaders.Get("Content-Type")
 	responseDetail := fmt.Sprintf("响应大小：%d bytes；Content-Type：%s", len(payload), responseContentType)
 	if status >= http.StatusBadRequest {
 		message := readUpstreamAIErrorMessage(payload, status)
@@ -287,8 +290,9 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 		return
 	}
 	translationInput, _ := service.ReadParameterTranslationInput(body)
-	collectAll := translationInput != nil || allAIProtocolImageResults(task.Model)
-	imageURLs, mimeType, bytes, err := imageURLsFromAIResponse(payload, responseContentType, collectAll, task.Endpoint == "/chat/completions")
+	keepAllOutputs := responseHeaders.Get(canvasAllImageResultsHeader) == "true"
+	collectAll := keepAllOutputs || translationInput != nil || allAIProtocolImageResults(task.Model)
+	imageURLs, mimeType, bytes, err := imageURLsFromAIResponse(payload, responseContentType, collectAll, task.Endpoint == "/chat/completions", keepAllOutputs)
 	if err != nil {
 		saveFailedCanvasImageTask(task, err.Error(), responseDetail)
 		return
@@ -322,7 +326,7 @@ func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []
 	task.StartedAt = current
 	task, _ = service.SaveCanvasAudioTask(task)
 
-	payload, status, responseContentType, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
+	payload, status, responseHeaders, err := executeCanvasAIRequest(ctx, user, task.Endpoint, body, contentType, channelID, userChannelID, func(progress int) {
 		if progress > task.Progress {
 			task.Progress = min(progress, 99)
 			task, _ = service.SaveCanvasAudioTask(task)
@@ -344,7 +348,7 @@ func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []
 		saveFailedCanvasAudioTask(task, message, string(payload))
 		return
 	}
-	mimeType := strings.TrimSpace(strings.Split(responseContentType, ";")[0])
+	mimeType := strings.TrimSpace(strings.Split(responseHeaders.Get("Content-Type"), ";")[0])
 	if mimeType == "" {
 		mimeType = strings.TrimSpace(http.DetectContentType(payload))
 	}
@@ -380,7 +384,7 @@ func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []
 	_, _ = service.SaveCanvasAudioTask(task)
 }
 
-func executeCanvasAIRequest(ctx context.Context, user model.AuthUser, endpoint string, body []byte, contentType string, channelID string, userChannelID string, onProgress ...func(int)) ([]byte, int, string, error) {
+func executeCanvasAIRequest(ctx context.Context, user model.AuthUser, endpoint string, body []byte, contentType string, channelID string, userChannelID string, onProgress ...func(int)) ([]byte, int, http.Header, error) {
 	request := httptest.NewRequest(http.MethodPost, "http://canvas.local/api/v1"+endpoint, bytes.NewReader(body))
 	request = request.WithContext(service.WithUser(ctx, user))
 	request.Header.Set("X-Canvas-Node-Request", "true")
@@ -399,7 +403,7 @@ func executeCanvasAIRequest(ctx context.Context, user model.AuthUser, endpoint s
 	proxyAIRequest(recorder, request, endpoint)
 	response := recorder.Result()
 	defer response.Body.Close()
-	return recorder.Body.Bytes(), response.StatusCode, response.Header.Get("Content-Type"), nil
+	return recorder.Body.Bytes(), response.StatusCode, response.Header, nil
 }
 
 func saveFailedCanvasImageTask(task model.CanvasImageTask, message string, detail string) {
@@ -590,7 +594,7 @@ func imageBytesFromAIResponse(payload []byte) ([]byte, string, error) {
 	return nil, "", errors.New("图片接口没有返回图片")
 }
 
-func imageURLsFromAIResponse(payload []byte, contentType string, collectAll bool, includeChatImages bool) ([]string, string, int64, error) {
+func imageURLsFromAIResponse(payload []byte, contentType string, collectAll bool, includeChatImages bool, keepDuplicateURLs bool) ([]string, string, int64, error) {
 	candidates, err := imageCandidatesFromAIResponse(payload, contentType, includeChatImages)
 	if err != nil {
 		return nil, "", 0, err
@@ -614,7 +618,7 @@ func imageURLsFromAIResponse(payload []byte, contentType string, collectAll bool
 				url = "data:" + mimeType + ";base64," + candidate
 			}
 		}
-		if seen[url] {
+		if seen[url] && !keepDuplicateURLs {
 			continue
 		}
 		seen[url] = true

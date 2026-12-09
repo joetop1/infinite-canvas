@@ -11,7 +11,7 @@ import (
 	"github.com/tigerowo/infinite-canvas/model"
 )
 
-var videoPolicyEndpoint = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)+$`)
+var fullModelPolicyEndpoint = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)+$`)
 
 func validateVideoPolicy(channel model.ModelChannel, name string, policy model.VideoModelPolicy) error {
 	fail := func(reason string) error {
@@ -20,7 +20,7 @@ func validateVideoPolicy(channel model.ModelChannel, name string, policy model.V
 	if !channel.StrictContracts || !officialFalBillingChannel(channel) || strings.TrimSpace(channel.ParameterTranslation) != "" {
 		return fail("需要启用统一模型适配的 Fal 官方渠道")
 	}
-	if !videoPolicyEndpoint.MatchString(name) || IsSeedAudioVideoTranslation(name) || supportsActualVideoBilling(name) {
+	if !fullModelPolicyEndpoint.MatchString(name) || IsSeedAudioVideoTranslation(name) || supportsActualVideoBilling(name) {
 		return fail("请选择使用通用视频规范的完整模型端点")
 	}
 	motion := policy.Mode == model.VideoPolicyModeMotionTransfer

@@ -67,6 +67,14 @@ func mediaContractKey(channel model.ModelChannel, name string) string {
 			key += ":unavailable"
 		}
 	}
+	if policy, ok := channel.ImageUpscalePolicies[name]; ok {
+		encoded, _ := json.Marshal(policy)
+		sum := sha256.Sum256(encoded)
+		key += ":image-upscale:" + hex.EncodeToString(sum[:])
+		if err := validateImageUpscalePolicy(channel, name, policy); err != nil {
+			key += ":unavailable"
+		}
+	}
 	return key
 }
 
@@ -342,7 +350,18 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 		field.Required = slices.Contains(requiredNames, field.Name) || role == "images" && IsFalNanoBanana21Edit(channel, path)
 		entry.Description.Bindings[role] = field
 	}
-	if _, ok := entry.Description.Bindings["prompt"]; !ok && mode != "upscale" && !seedTranslation && !motion {
+	upscalePolicy, imageUpscale := channel.ImageUpscalePolicies[name]
+	if imageUpscale {
+		if err := validateImageUpscalePolicy(channel, name, upscalePolicy); err != nil {
+			return fail(err.Error())
+		}
+		if err := applyImageUpscalePolicy(entry, upscalePolicy); err != nil {
+			return fail(err.Error())
+		}
+		sum := sha256.Sum256([]byte(entry.Description.Revision + "\x00" + mediaContractKey(channel, name)))
+		entry.Description.Revision = hex.EncodeToString(sum[:])
+	}
+	if _, ok := entry.Description.Bindings["prompt"]; !ok && mode != "upscale" && !seedTranslation && !motion && !imageUpscale {
 		return fail("该模型未提供标准提示词输入，需人工适配")
 	}
 	bound := map[string]bool{}
@@ -355,14 +374,14 @@ func fetchMediaContract(ctx context.Context, channel model.ModelChannel, name st
 			return fail("必填参数 " + required + " 尚未适配，禁止直接生成")
 		}
 	}
-	entry.Description.RequiresReference = seedTranslation || mode != "" || strings.Contains(path, "reference-to-video") || strings.HasSuffix(path, "/image-to-video") || strings.HasSuffix(path, "/edit")
+	entry.Description.RequiresReference = imageUpscale || seedTranslation || mode != "" || strings.Contains(path, "reference-to-video") || strings.HasSuffix(path, "/image-to-video") || strings.HasSuffix(path, "/edit")
 	if entry.Description.RequiresReference && entry.Description.Bindings["images"].Name == "" && entry.Description.Bindings["videos"].Name == "" && entry.Description.Bindings["audios"].Name == "" {
 		return fail("参考素材需要结构化输入或专属映射，尚未适配")
 	}
 	if strings.HasSuffix(path, "/image-to-video") {
 		entry.Description.RequiresReference = true
 	}
-	if policy, ok := mediaContractPolicies[path]; ok {
+	if policy, ok := mediaContractPolicies[path]; ok && !imageUpscale {
 		entry.Description.NativeAudio = policy.NativeAudio
 		entry.Description.MaxReferences = policy.MaxReferences
 		entry.Description.ReferenceMinSeconds = policy.ReferenceMinSeconds

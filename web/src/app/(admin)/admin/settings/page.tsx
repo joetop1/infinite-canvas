@@ -10,10 +10,13 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorView } from "@uiw/react-codemirror";
 
-import { activePriceRow, billingRuleOptionsForModel, changeModelBillingRule, modelBillingRule, modelPricingError, normalizeModelCosts, priceUnit, usesPriceTiers } from "./pricing-rules";
+import { activePriceRow, modelPricingError, normalizeModelCosts } from "./pricing-rules";
+import { ModelSettingsDrawer } from "./components/model-settings-drawer";
+import { buildModelSettingsRows, ModelSettingsList, type ModelSettingsRow } from "./components/model-settings-list";
+import { replaceSavedModelPrices, withPublishedModel, withSavedModelChannel, type ModelSettingsEdit } from "./model-settings-values";
 import { OfficialPriceSync } from "./components/official-price-sync";
 import { VideoPolicySettings } from "./components/video-policy-settings";
-import { hasModelPriceResolution, priceResolutionKey, priceResolutionLabel, reviewedVideoPriceOptions } from "./official-price-sync";
+import { reviewedVideoPriceOptions } from "./official-price-sync";
 import { resolveAnnouncements } from "@/lib/announcements";
 import { AnnouncementSettingsFields } from "./components/announcement-settings-fields";
 import { resolveHomepage } from "@/lib/homepage";
@@ -25,14 +28,14 @@ import { videoResolutionOptions } from "@/components/video-settings-panel";
 import { geminiVideoOperation, geminiVideoResolutions } from "@/lib/gemini-omni-video";
 import type { WorkflowChannelSettings } from "@/components/workflow/workflow-channel-pane";
 import { useAutoDLWorkflowNames } from "@/hooks/use-autodl-workflow";
-import { setAdminSettingsScope, useAdminSettingsScope, type AdminSettingsScope } from "@/hooks/use-admin-settings-scope";
+import { setAdminSettingsScope, useAdminSettingsScope, type AdminSettingsConfigScope } from "@/hooks/use-admin-settings-scope";
 import { isWorkflowProtocol, modelChannelApiKeyUrls, modelChannelDefaultBaseUrls, modelChannelProtocolOptions } from "@/lib/model-channel";
 import { startTokenDanceOAuth } from "@/lib/tokendance-oauth";
 import { fetchAdminSettings, fetchChannelModels, measureAdminStorageProvider, saveAdminSettings, testChannelModel, type AdminBillingRule, type AdminModelChannel, type AdminModelCost, type AdminSettings, type AdminStorageProvider } from "@/services/api/admin";
 import { clearStorageConfigCache as clearMediaStorageConfigCache } from "@/services/file-storage";
 import { clearStorageConfigCache as clearImageStorageConfigCache } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
-import { filterChannelModelsByCapability, useConfigStore, type ModelCapabilities } from "@/stores/use-config-store";
+import { useConfigStore, type ModelCapabilities } from "@/stores/use-config-store";
 
 const CodeMirror = dynamic(() => import("@uiw/react-codemirror"), { ssr: false });
 const WorkflowChannelPane = dynamic(() => import("@/components/workflow/workflow-channel-pane").then((module) => module.WorkflowChannelPane), { ssr: false });
@@ -82,11 +85,13 @@ export default function AdminSettingsPage() {
     const token = useUserStore((state) => state.token);
     const { message } = App.useApp();
     const [form] = Form.useForm<AdminSettings>();
-    const activeTab = useAdminSettingsScope();
-    const [activeSections, setActiveSections] = useState<Record<AdminSettingsScope, string>>({ public: "models", private: "channels" });
+    const scope = useAdminSettingsScope();
+    const modelManagement = scope === "models";
+    const activeTab: AdminSettingsConfigScope = modelManagement ? "public" : scope;
+    const [activeSections, setActiveSections] = useState<Record<AdminSettingsConfigScope, string>>({ public: "models", private: "channels" });
     const settingsPageRef = useRef<HTMLElement>(null);
-    const [editorMode, setEditorMode] = useState<Record<AdminSettingsScope, EditorMode>>({ public: "visual", private: "visual" });
-    const [jsonText, setJsonText] = useState<Record<AdminSettingsScope, string>>({ public: "", private: "" });
+    const [editorMode, setEditorMode] = useState<Record<AdminSettingsConfigScope, EditorMode>>({ public: "visual", private: "visual" });
+    const [jsonText, setJsonText] = useState<Record<AdminSettingsConfigScope, string>>({ public: "", private: "" });
     const [channels, setChannels] = useState<AdminModelChannel[]>([]);
     const [channelForm] = Form.useForm<AdminModelChannel>();
     const [editingChannelIndex, setEditingChannelIndex] = useState<number | null>(null);
@@ -102,40 +107,30 @@ export default function AdminSettingsPage() {
     const [isSaving, setIsSaving] = useState(false);
     const [measuringProviderIndex, setMeasuringProviderIndex] = useState<number | null>(null);
     const [modelCosts, setModelCosts] = useState<AdminModelCost[]>([]);
+    const [modelEditor, setModelEditor] = useState<{ row: ModelSettingsRow; tab?: string }>();
     const [knownModels, setKnownModels] = useState<string[]>([]);
     const publicModels = Form.useWatch(["public", "modelChannel", "availableModels"], { form, preserve: true }) || [];
     const publishedChannels = useConfigStore((state) => state.publicSettings?.modelChannel.channels);
     const reviewedPriceOptions = useMemo(() => reviewedVideoPriceOptions(channels, publishedChannels), [channels, publishedChannels]);
     const reviewedImagePriceOptions = useMemo(() => reviewedVideoPriceOptions(channels, publishedChannels, "image"), [channels, publishedChannels]);
-    const publicVideoModels = useMemo(() => new Set([
-        ...filterChannelModelsByCapability(channels, "video", publicModels),
-        ...publicModels.filter((model) => reviewedPriceOptions.has(model)),
-    ]), [channels, publicModels, reviewedPriceOptions]);
-    const priceOptionsForModel = (model: string) => {
-        const reviewed = (modelBillingRule(modelCosts, model) === "per_image" ? reviewedImagePriceOptions : reviewedPriceOptions).get(model);
-        return reviewed?.length ? reviewed : modelBillingRule(modelCosts, model) === "per_image" ? ["1k", "2k", "4k"].map((value) => ({ value, label: value.toUpperCase() })) : fallbackPriceResolutionOptions(model);
+    const priceOptionsForModel = (model: string, rule?: AdminBillingRule) => {
+        const reviewed = (rule === "per_image" ? reviewedImagePriceOptions : reviewedPriceOptions).get(model);
+        return reviewed?.length ? reviewed : rule === "per_image" ? ["1k", "2k", "4k"].map((value) => ({ value, label: value.toUpperCase() })) : fallbackPriceResolutionOptions(model);
     };
-    const hasVideoPolicy = (model: string) => channels.some((channel) => channel.enabled && channel.videoPolicies?.[model]);
-    const motionTransferPolicy = (model: string) => channels.find((channel) => channel.enabled && channel.videoPolicies?.[model]?.mode === "motion_transfer")?.videoPolicies?.[model];
-    const isActivePriceRow = (model: string, resolution?: string) => activePriceRow(modelCosts, model, resolution, Boolean(motionTransferPolicy(model)));
-    const tiersForModel = (model: string) => !motionTransferPolicy(model) && usesPriceTiers(modelBillingRule(modelCosts, model), publicVideoModels.has(model));
-    const updateBillingRule = (model: string, rule: AdminBillingRule | "") => {
-        const next = changeModelBillingRule(form.getFieldValue(["public", "modelChannel", "modelCosts"]) || [], model, rule, Boolean(motionTransferPolicy(model)));
-        form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
-        setModelCosts(next);
+    const supportsImagePricing = (model: string) => {
+        const routes = channels.filter((channel) => channel.enabled && channel.models.includes(model));
+        return routes.length > 0 && routes.every((channel) => {
+            if (channel.protocol !== "fal" || !channel.strictContracts || channel.parameterTranslation?.trim()) return false;
+            const published = publishedChannels?.find((item) => item.id === channel.id && item.protocol === channel.protocol && item.baseUrl === channel.baseUrl);
+            const live = published?.modelMetadata?.[model]?.generation_contract;
+            const saved = channel.modelMetadata?.[model]?.generation_contract;
+            const contract = live?.status === "ready" ? live : saved;
+            return contract?.status === "ready" && contract.capability === "image";
+        });
     };
-    const updateBillingMultiplier = (model: string, multiplier: number | null) => {
-        const current = form.getFieldValue(["public", "modelChannel", "modelCosts"]) as AdminModelCost[];
-        const next = current.map((rate) => rate.model === model ? { ...rate, billingMultiplier: multiplier ?? undefined } : rate);
-        form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
-        setModelCosts(next);
-    };
-    const orderedPublicModels = useMemo(() => uniqueModels([
-        ...publicVideoModels,
-        ...(["audio", "image", "text"] as const).flatMap((capability) => filterChannelModelsByCapability(channels, capability, publicModels)),
-        ...publicModels,
-    ]), [channels, publicModels, publicVideoModels]);
     const publicWorkflows = Form.useWatch(["public", "modelChannel", "availableWorkflows"], { form, preserve: true }) || [];
+    const modelRows = useMemo(() => buildModelSettingsRows(channels, publicModels, publicWorkflows, modelCosts), [channels, publicModels, publicWorkflows, modelCosts]);
+    const openModel = (row: ModelSettingsRow, tab?: string) => setModelEditor({ row, tab });
     const storageProviders = Form.useWatch(["private", "storage", "providers"], { form, preserve: true }) || [];
     const channelProtocol = Form.useWatch("protocol", channelForm);
     const channelBaseUrl = Form.useWatch("baseUrl", channelForm);
@@ -145,7 +140,7 @@ export default function AdminSettingsPage() {
     const channelModels = useMemo(() => collectChannelModels(channels), [channels]);
     const channelWorkflows = useMemo(() => collectChannelWorkflows(channels), [channels]);
     const channelTableData = useMemo(() => channels.map((channel, index) => ({ ...channel, _index: index, _rowKey: `${index}-${channel.name}-${channel.baseUrl}` })), [channels]);
-    const activeMode = editorMode[activeTab];
+    const activeMode = modelManagement ? "visual" : editorMode[activeTab];
     const activeSection = activeSections[activeTab];
     const activeJsonText = jsonText[activeTab];
     const jsonError = activeMode === "json" ? getJsonError(activeJsonText) : "";
@@ -212,11 +207,118 @@ export default function AdminSettingsPage() {
 
     useEffect(() => {
         settingsPageRef.current?.scrollIntoView({ block: "start" });
-    }, [activeTab]);
+    }, [scope]);
 
     const changeSection = (section: string) => {
         setActiveSections((current) => ({ ...current, [activeTab]: section }));
         settingsPageRef.current?.scrollIntoView({ block: "start" });
+    };
+
+    const saveModelEdit = async (edit: ModelSettingsEdit) => {
+        if (!token) throw new Error("请先登录");
+        if (!edit.rates && edit.published === undefined && !edit.channel) return;
+        setIsSaving(true);
+        try {
+            const editChannel = edit.channel;
+            const editedRoute = (settings: AdminSettings) => settings.private.channels?.findIndex((channel) => channel.id === editChannel?.id && channel.models.includes(edit.model)) ?? -1;
+            let values = await fetchAdminSettings(token);
+            let syncedMetadata: ModelMetadata[string] | undefined;
+            if (editChannel?.upscale !== undefined) {
+                const index = editedRoute(values);
+                if (index < 0) throw new Error("该模型的渠道已变更，请刷新后再配置");
+                const channel = values.private.channels[index];
+                const imageUpscalePolicies = { ...channel.imageUpscalePolicies };
+                if (editChannel.upscale) imageUpscalePolicies[edit.model] = editChannel.upscale;
+                else delete imageUpscalePolicies[edit.model];
+                const catalog = await syncChannelContracts(token, { index, channel: { ...channel, imageUpscalePolicies, models: [edit.model] } });
+                syncedMetadata = catalog.modelMetadata[edit.model];
+                if (editChannel.upscale && syncedMetadata?.generation_contract?.status !== "ready") {
+                    throw new Error(syncedMetadata?.generation_contract?.reason || "官方图片放大规范尚未就绪");
+                }
+                values = await fetchAdminSettings(token);
+                const latest = values.private.channels?.[editedRoute(values)];
+                if (!latest || latest.protocol !== channel.protocol || latest.baseUrl !== channel.baseUrl) {
+                    throw new Error("该模型的渠道已变更，请刷新后再配置");
+                }
+            }
+            const availableKey = edit.workflow ? "availableWorkflows" : "availableModels";
+            const allowedFor = (routes: AdminModelChannel[]) => edit.workflow ? collectChannelWorkflows(routes).map((item) => item.value) : collectChannelModels(routes);
+            const current = values.public.modelChannel;
+            if (edit.rates) current.modelCosts = replaceSavedModelPrices(current.modelCosts ?? [], edit.model, edit.rates);
+            if (edit.published !== undefined) {
+                const eligible = allowedFor(values.private.channels ?? []);
+                if (edit.published && !eligible.includes(edit.model)) throw new Error("请先保存并启用该模型的渠道");
+                const next = withPublishedModel(current[availableKey] ?? [], eligible, edit.model, edit.published);
+                if (!next) throw new Error("请至少保留一项开放。清空列表会开放所有可用项。");
+                current[availableKey] = next;
+            }
+            if (editChannel) {
+                const index = editedRoute(values);
+                if (index < 0) throw new Error("该模型的渠道已变更，请刷新后再配置");
+                const previous = values.private.channels[index];
+                const channel = { ...previous };
+                if (editChannel.capability) channel.modelCapabilities = { ...channel.modelCapabilities, [edit.model]: editChannel.capability };
+                if (editChannel.upscale !== undefined) {
+                    const policies = { ...channel.imageUpscalePolicies };
+                    if (editChannel.upscale) policies[edit.model] = editChannel.upscale;
+                    else delete policies[edit.model];
+                    channel.imageUpscalePolicies = policies;
+                    const { generation_contract } = syncedMetadata ?? {};
+                    channel.modelMetadata = { ...channel.modelMetadata, [edit.model]: { ...channel.modelMetadata?.[edit.model], generation_contract } };
+                }
+                if (editChannel.description) {
+                    channel.modelMetadata = { ...channel.modelMetadata, [edit.model]: {
+                        ...channel.modelMetadata?.[edit.model],
+                        description_original: editChannel.description.original.trim(),
+                        description: editChannel.description.translated.trim(),
+                    } };
+                }
+                values.private.channels[index] = channel;
+            }
+            const saved = normalizeSettings(await saveAdminSettings(token, values));
+            const savedRoute = saved.private.channels.find((channel) => channel.id === editChannel?.id);
+            const carryRoute = (draftChannels: AdminModelChannel[]) => {
+                if (!savedRoute || !editChannel) return draftChannels;
+                return draftChannels.map((channel) => channel.id === savedRoute.id ? withSavedModelChannel(channel, savedRoute, edit.model, editChannel) : channel);
+            };
+            const carryPublication = (draft: string[]) => edit.published === undefined ? draft :
+                withPublishedModel(draft, allowedFor(channels), edit.model, edit.published) ?? saved.public.modelChannel[availableKey];
+            const oldRates = form.getFieldValue(["public", "modelChannel", "modelCosts"]) as AdminModelCost[] | undefined;
+            if (edit.rates) {
+                const nextRates = replaceSavedModelPrices(oldRates ?? modelCosts, edit.model, saved.public.modelChannel.modelCosts.filter((item) => item.model === edit.model));
+                form.setFieldValue(["public", "modelChannel", "modelCosts"], nextRates);
+                setModelCosts(nextRates);
+            }
+            if (edit.published !== undefined) {
+                const draft = form.getFieldValue(["public", "modelChannel", availableKey]) as string[] | undefined;
+                form.setFieldValue(["public", "modelChannel", availableKey], carryPublication(draft ?? []));
+            }
+            if (savedRoute) {
+                const draftChannels = carryRoute(channels);
+                form.setFieldValue(["private", "channels"], draftChannels);
+                setChannels(draftChannels);
+            }
+            setJsonText((old) => {
+                const next = { ...old };
+                try {
+                    const draft = normalizePublicSetting(JSON.parse(old.public));
+                    if (edit.rates) draft.modelChannel.modelCosts = replaceSavedModelPrices(draft.modelChannel.modelCosts, edit.model, saved.public.modelChannel.modelCosts.filter((item) => item.model === edit.model));
+                    if (edit.published !== undefined) draft.modelChannel[availableKey] = carryPublication(draft.modelChannel[availableKey]);
+                    next.public = JSON.stringify(draft, null, 2);
+                } catch { /* Keep an invalid draft available for correction. */ }
+                if (savedRoute) {
+                    try {
+                        const draft = normalizePrivateSetting(JSON.parse(old.private));
+                        next.private = JSON.stringify({ ...draft, channels: carryRoute(draft.channels) }, null, 2);
+                    } catch { /* Keep an invalid draft available for correction. */ }
+                }
+                return next;
+            });
+            await useConfigStore.getState().loadPublicSettings().catch(() => undefined);
+            message.success("模型设置已保存");
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     const saveSettings = async () => {
@@ -248,7 +350,7 @@ export default function AdminSettingsPage() {
         }
     };
 
-    const toggleMode = (tab: AdminSettingsScope, nextMode: EditorMode) => {
+    const toggleMode = (tab: AdminSettingsConfigScope, nextMode: EditorMode) => {
         if (nextMode === "json") {
             setJsonText((current) => ({
                 ...current,
@@ -269,7 +371,7 @@ export default function AdminSettingsPage() {
         setEditorMode((current) => ({ ...current, [tab]: nextMode }));
     };
 
-    const formatJson = (tab: AdminSettingsScope) => {
+    const formatJson = (tab: AdminSettingsConfigScope) => {
         const parsed = parseTabJson(tab, jsonText[tab]);
         if (!parsed) {
             message.error("JSON 格式不正确");
@@ -307,7 +409,7 @@ export default function AdminSettingsPage() {
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
-        const channel = normalizeChannel(isWorkflowProtocol(values.protocol) ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values } : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation"), modelMetadata: channelForm.getFieldValue("modelMetadata"), videoPolicies: channelForm.getFieldValue("videoPolicies") });
+        const channel = normalizeChannel(isWorkflowProtocol(values.protocol) ? { ...workflowChannelDraft, ...channelForm.getFieldsValue(true), ...values } : { ...values, modelCapabilities: channelForm.getFieldValue("modelCapabilities"), parameterTranslation: channelForm.getFieldValue("parameterTranslation"), modelMetadata: channelForm.getFieldValue("modelMetadata"), videoPolicies: channelForm.getFieldValue("videoPolicies"), imageUpscalePolicies: channelForm.getFieldValue("imageUpscalePolicies") });
         if (channel.protocol === "runninghub" && (!channel.baseUrl.trim() || (!channel.apiKey.trim() && editingChannelIndex === null))) {
             message.error("请填写 RunningHub Base URL 和积分 API Key");
             return;
@@ -453,10 +555,10 @@ export default function AdminSettingsPage() {
                     <Flex vertical gap={8}>
                         <Flex justify="space-between" align="center" gap={8} wrap>
                             <Typography.Title level={5} style={{ margin: 0 }}>
-                                {activeTab === "public" ? "公开配置" : "私有配置"}
+                                {modelManagement ? "模型管理" : activeTab === "public" ? "公开配置" : "私有配置"}
                             </Typography.Title>
                             <Flex align="center" gap={8} wrap>
-                                <Segmented<EditorMode>
+                                {!modelManagement && <Segmented<EditorMode>
                                     size="small"
                                     aria-label="编辑方式"
                                     value={activeMode}
@@ -468,13 +570,13 @@ export default function AdminSettingsPage() {
                                         { label: "可视化编辑", value: "visual" },
                                         { label: "手动编辑 JSON", value: "json" },
                                     ]}
-                                />
+                                />}
                                 <Button icon={<ReloadOutlined />} loading={isLoading} onClick={() => void loadSettings()}>
                                     刷新
                                 </Button>
-                                <Button type="primary" icon={<SaveOutlined />} loading={isSaving} onClick={() => void saveSettings()}>
+                                {!modelManagement && <Button type="primary" icon={<SaveOutlined />} loading={isSaving} onClick={() => void saveSettings()}>
                                     保存设置
-                                </Button>
+                                </Button>}
                             </Flex>
                         </Flex>
                         {activeMode === "json" && (
@@ -493,7 +595,11 @@ export default function AdminSettingsPage() {
                 </Card>
 
                 <Card variant="borderless">
-                    {activeMode === "visual" ? (
+                    {modelManagement ? (
+                        <Form form={form} initialValues={emptySettings}>
+                            <ModelSettingsList rows={modelRows} onConfigure={openModel} disabled={isLoading || isSaving} />
+                        </Form>
+                    ) : activeMode === "visual" ? (
                         <Form form={form} layout="vertical" initialValues={emptySettings} requiredMark={false}>
                             <Tabs
                                 key={activeTab}
@@ -539,8 +645,7 @@ export default function AdminSettingsPage() {
                                         key: "pricing", label: "算力点定价", forceRender: true,
                                         children: (
                                             <div>
-                                                <Typography.Title level={5}>模型／工作流算力点</Typography.Title>
-                                                <VideoPolicySettings privateJsonMode={editorMode.private === "json"} onApply={(next) => {
+                                                <ModelSettingsList rows={modelRows} pricingOnly onConfigure={openModel} disabled={isLoading || isSaving} tools={<><VideoPolicySettings privateJsonMode={editorMode.private === "json"} onApply={(next) => {
                                                     form.setFieldValue(["private", "channels"], next);
                                                     setChannels(next);
                                                 }} />
@@ -551,107 +656,7 @@ export default function AdminSettingsPage() {
                                                         catch { return previous; }
                                                     });
                                                 }} />
-                                                <Table
-                                                    rowKey="key"
-                                                    scroll={{ x: 1100 }}
-                                                    pagination={false}
-                                                    size="small"
-                                                    dataSource={[
-                                                        ...orderedPublicModels.map((model) => {
-                                                            const tiers = tiersForModel(model);
-                                                            const retainedTiers = modelCosts.filter((cost) => cost.model === model && cost.resolution);
-                                                            return {
-                                                                key: model,
-                                                                model,
-                                                                resolution: "",
-                                                                label: publicModelLabel(model),
-                                                                credits: modelCostCredits(modelCosts, model),
-                                                                inputImageCredits: modelCostSetting(modelCosts, model)?.inputImageCredits,
-                                                                ...modelBillingSetting(modelCosts, model),
-                                                                kind: "model",
-                                                                children: tiers || retainedTiers.length ? [
-                                                                    ...retainedTiers.map((cost, index) => ({ key: `${model}:${cost.resolution}:${index}`, model, label: "", resolution: cost.resolution || "", credits: cost.credits, inputImageCredits: cost.inputImageCredits, ...modelBillingSetting(modelCosts, model, cost.resolution), kind: "resolution" })),
-                                                                    ...(tiers ? [{ key: `${model}:add`, model, label: "", resolution: "", credits: 0, inputImageCredits: undefined, ...modelBillingSetting(modelCosts, model), kind: "add" }] : []),
-                                                                ] : undefined,
-                                                            };
-                                                        }),
-                                                        ...channels.flatMap((channel) => isWorkflowProtocol(channel.protocol) ? (channel.workflows || []).filter((entry) => entry.enabled && publicWorkflows.includes(`workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`)).map((entry) => {
-                                                            const model = `workflow:system:${channel.id}:${entry.kind}:${entry.workflowId}`;
-                                                            return { key: model, model, resolution: "", label: `${channel.name} · ${entry.title || entry.workflowId}（工作流）`, credits: modelCostCredits(modelCosts, model), inputImageCredits: undefined, ...modelBillingSetting(modelCosts, model), kind: "workflow" };
-                                                        }) : []),
-                                                    ]}
-                                                    columns={[
-                                                        {
-                                                            title: "模型 / 工作流",
-                                                            dataIndex: "model",
-                                                            render: (_, item) => item.kind === "resolution" ? (
-                                                                <div className="flex items-center gap-2">
-                                                                    <span>└─</span>
-                                                                    <Select
-                                                                        className="!w-32"
-                                                                        placeholder="选择分辨率"
-                                                                        disabled={!tiersForModel(item.model)}
-                                                                        value={priceResolutionKey(item.resolution) || undefined}
-                                                                        options={priceOptionsForModel(item.model).map((option) => ({ ...option, disabled: option.value !== priceResolutionKey(item.resolution) && hasModelPriceResolution(modelCosts, item.model, option.value) }))}
-                                                                        labelRender={({ label, value }) => label ?? priceResolutionLabel(String(value))}
-                                                                        onChange={(resolution) => setModelCost(form, setModelCosts, item.model, item.credits, resolution, item.resolution)}
-                                                                    />
-                                                                    {!tiersForModel(item.model) ? <span className="text-xs text-[var(--ant-color-text-secondary)]">此模板不使用，保留原值</span> : null}
-                                                                    <Button danger type="text" icon={<DeleteOutlined />} onClick={() => removeModelCost(form, setModelCosts, item.model, item.resolution)} />
-                                                                </div>
-                                                            ) : item.kind === "add" ? (
-                                                                <div className="flex items-center gap-2">
-                                                                    <span>└─</span>
-                                                                    <Button type="link" className="!px-0" icon={<PlusOutlined />} disabled={priceOptionsForModel(item.model).every((option) => hasModelPriceResolution(modelCosts, item.model, option.value))} onClick={() => addModelResolutionCost(form, setModelCosts, item.model, priceOptionsForModel(item.model))}>
-                                                                        添加分辨率
-                                                                    </Button>
-                                                                </div>
-                                                            ) : (
-                                                                <span title={item.label}>{item.label}</span>
-                                                            ),
-                                                        },
-                                                        {
-                                                            title: (
-                                                                <span className="grid leading-tight">
-                                                                    <span>计费单价</span>
-                                                                    <span className="text-xs font-normal text-[var(--ant-color-text-secondary)]">按所选模板计费；实际账单模式仅作预扣估算</span>
-                                                                </span>
-                                                            ),
-                                                            dataIndex: "credits",
-                                                            width: 220,
-                                                            render: (_, item) => (
-                                                                item.kind === "add" ? null : (
-                                                                    <div><Space.Compact className="!w-full">
-                                                                        <InputNumber disabled={!isActivePriceRow(item.model, item.resolution)} min={0} step={0.01} precision={2} className="!w-full" value={item.credits} onChange={(value) => setModelCost(form, setModelCosts, item.model, Number(value) || 0, item.resolution || "", item.resolution || "")} />
-                                                                        <span className="flex h-8 items-center rounded-r-md border border-l-0 border-stone-200 bg-stone-50 px-3 text-sm text-stone-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300">
-                                                                            {priceUnit(item.billingRule, publicVideoModels.has(item.model), item.billingMode === "fal_actual")}
-                                                                        </span>
-                                                                    </Space.Compact>{!isActivePriceRow(item.model, item.resolution) ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.kind === "model" ? "此模板按分辨率计费，默认价不参与计费，原值保留。" : "此模板不使用该价格行，原值保留。"}</div> : null}{item.billingMode === "fal_actual" ? <div className="mt-1 text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "按核验后的源视频时长预扣" : motionTransferPolicy(item.model) ? motionTransferPolicy(item.model)?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按核验后的驱动视频时长预扣" : hasVideoPolicy(item.model) ? "官方估算秒价，按视频规则计算预扣" : "预扣估算，可调整；不含精确输入 Token 用量"}</div> : null}</div>
-                                                                )
-                                                            ),
-                                                        },
-                                                        {
-                                                            title: "计费方式",
-                                                            width: 250,
-                                                            render: (_, item) => item.kind === "add" ? null : <div className="space-y-2">
-                                                                {item.kind === "model" ? <><Select<AdminBillingRule | ""> aria-label={`${item.model} 计费模板`} className="!w-full" value={item.billingRule || ""} options={billingRuleOptionsForModel(item.model, hasVideoPolicy(item.model))} onChange={(value) => updateBillingRule(item.model, value)} /><div className="text-xs text-[var(--ant-color-text-secondary)]">同模型所有档位共用模板。主动切换会清除不适用的附加费、倍率及 Token 设置，保留单价与原档位。</div></> : item.kind === "resolution" ? <span className="text-xs text-[var(--ant-color-text-secondary)]">沿用模型模板</span> : "沿用现有规则"}
-                                                                {item.billingMode === "fal_actual" ? <><Tag color="processing">官方实际账单结算</Tag>{item.kind === "model" ? <label className="flex items-center gap-2 text-xs">独立倍率<InputNumber aria-label={`${item.model} 实际账单倍率`} min={0.0001} max={1000} precision={4} value={item.billingMultiplier} placeholder="必填" onChange={(value) => updateBillingMultiplier(item.model, value)} /></label> : <span className="text-xs"> × {item.billingMultiplier} 倍</span>}<div className="text-xs text-[var(--ant-color-text-secondary)]">{item.billingRule === "fal_actual_source_video" ? "以源视频时长计算预扣。最终按官方账单乘以独立倍率，多退少补。" : hasVideoPolicy(item.model) ? "按已配置的视频规则预扣，最终按完整官方账单乘以独立倍率结算。" : "仅用于有明确输出时长、分辨率的已审核 Fal 视频模型；秒价只作预扣估算，最终按完整官方账单多退少补，倍率单独保存。"}</div>{item.inputTokenCreditsPerMillion !== undefined ? <div className="text-xs text-[var(--ant-color-text-secondary)]">输入 Token 参考：{item.inputTokenCreditsPerMillion} 点 / 百万</div> : null}</> : null}
-                                                            </div>,
-                                                        },
-                                                        {
-                                                            title: "输入图片附加费（点 / 张）",
-                                                            width: 200,
-                                                            render: (_, item) => item.kind === "add" || !(item.billingRule === "per_second_plus_input_image" || (!item.billingRule && item.model === "xai/grok-imagine-video/v1.5/lite/image-to-video")) ? null : (
-                                                                <InputNumber aria-label={`${item.model} ${item.resolution || "默认"} 输入图片单价`} min={0} step={0.01} precision={2} disabled={!isActivePriceRow(item.model, item.resolution)} placeholder={item.billingRule ? "必填，须大于0" : undefined} value={item.inputImageCredits} onChange={(value) => setModelCost(form, setModelCosts, item.model, item.credits, item.resolution || "", item.resolution || "", Number(value) || 0)} />
-                                                            ),
-                                                        },
-                                                    ]}
-                                                    expandable={{
-                                                        showExpandColumn: false,
-                                                        expandedRowKeys: publicModels.filter((model) => tiersForModel(model) || modelCosts.some((rate) => rate.model === model && rate.resolution)),
-                                                        indentSize: 16,
-                                                    }}
-                                                />
+                                                </>} />
                                             </div>
                                         ),
                                     },
@@ -1101,6 +1106,29 @@ export default function AdminSettingsPage() {
                         </div>
                     )}
                 </Card>
+                {modelEditor && (
+                    <ModelSettingsDrawer
+                        key={modelEditor.row.model}
+                        row={modelEditor.row}
+                        pricingOnly={modelEditor.tab === "pricing"}
+                        channels={channels}
+                        token={token || undefined}
+                        imagePricing={supportsImagePricing(modelEditor.row.model)}
+                        pricesForRule={(rule) => priceOptionsForModel(modelEditor.row.model, rule)}
+                        onSave={async (edit) => {
+                            if (modelEditor.tab !== "pricing") {
+                                await saveModelEdit(edit);
+                            } else if (edit.rates) {
+                                const current = form.getFieldValue(["public", "modelChannel", "modelCosts"]) as AdminModelCost[] | undefined;
+                                const next = replaceSavedModelPrices(current ?? modelCosts, edit.model, edit.rates);
+                                form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
+                                setModelCosts(next);
+                                message.info("已应用到表单，保存设置后生效");
+                            }
+                        }}
+                        onClose={() => setModelEditor(undefined)}
+                    />
+                )}
                 <Drawer
                     title={editingChannelIndex === null ? "新增渠道" : "编辑渠道"}
                     open={isChannelDrawerOpen}
@@ -1434,6 +1462,7 @@ function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChan
         modelCapabilities: item.modelCapabilities || {},
         modelMetadata: item.modelMetadata || {},
         ...(item.protocol === "fal" && item.videoPolicies ? { videoPolicies: Object.fromEntries(Object.entries(item.videoPolicies).filter(([name]) => item.models?.includes(name))) } : {}),
+        ...(item.protocol === "fal" && item.imageUpscalePolicies ? { imageUpscalePolicies: Object.fromEntries(Object.entries(item.imageUpscalePolicies).filter(([name]) => item.models?.includes(name))) } : {}),
         strictContracts: item.strictContracts === true,
         parameterTranslation: item.parameterTranslation || "",
         uploadApiKey: item.uploadApiKey || "",
@@ -1448,48 +1477,12 @@ function normalizeChannel(item: Partial<AdminModelChannel> = {}): AdminModelChan
     };
 }
 
-function modelCostCredits(items: AdminSettings["public"]["modelChannel"]["modelCosts"], model: string, resolution = "") {
-    return modelCostSetting(items, model, resolution)?.credits || 0;
-}
-
-function modelCostSetting(items: AdminModelCost[], model: string, resolution = "") {
-    const matches = items.filter((item) => item.model === model && (item.resolution || "") === resolution);
-    return resolution ? matches[0] : matches.at(-1);
-}
-
-function modelBillingSetting(items: AdminModelCost[], model: string, resolution = ""): Pick<AdminModelCost, "billingRule" | "billingMode" | "billingMultiplier" | "inputTokenCreditsPerMillion"> {
-    const rate = modelCostSetting(items, model, resolution) || items.find((item) => item.model === model && item.billingMode === "fal_actual");
-    const rule = modelBillingRule(items, model);
-    return { ...(rule ? { billingRule: rule } : {}), ...(rate?.billingMode === "fal_actual" ? { billingMode: rate.billingMode, billingMultiplier: rate.billingMultiplier, inputTokenCreditsPerMillion: rate.inputTokenCreditsPerMillion } : {}) };
-}
-
-function setModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, credits: number, resolution = "", previousResolution = resolution, inputImageCredits?: number) {
-    const current = (form.getFieldValue(["public", "modelChannel", "modelCosts"]) || []) as AdminSettings["public"]["modelChannel"]["modelCosts"];
-    const next = current.filter((item) => item.model !== model || (item.resolution || "") !== previousResolution);
-    next.push({ ...modelBillingSetting(current, model, previousResolution), ...modelCostSetting(current, model, previousResolution), model, resolution, credits: Math.max(0, credits), ...(inputImageCredits !== undefined ? { inputImageCredits: Math.max(0, inputImageCredits) } : {}) });
-    form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
-    setModelCosts(next);
-}
-
 function fallbackPriceResolutionOptions(model: string) {
     if (geminiVideoOperation(model) !== "upscale") return videoResolutionOptions;
     return geminiVideoResolutions("upscale").map((resolution) => ({
         value: resolution.replace(/p$/, ""),
         label: resolution === "4k" ? "4K" : resolution,
     }));
-}
-
-function addModelResolutionCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, options: { value: string }[]) {
-    const current = (form.getFieldValue(["public", "modelChannel", "modelCosts"]) || []) as AdminModelCost[];
-    const resolution = options.find((option) => !hasModelPriceResolution(current, model, option.value))?.value;
-    if (resolution) setModelCost(form, setModelCosts, model, 0, resolution);
-}
-
-function removeModelCost(form: any, setModelCosts: (items: AdminModelCost[]) => void, model: string, resolution: string) {
-    const current = (form.getFieldValue(["public", "modelChannel", "modelCosts"]) || []) as AdminModelCost[];
-    const next = current.filter((item) => item.model !== model || item.resolution !== resolution);
-    form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
-    setModelCosts(next);
 }
 
 function mergeChannelApiKeys(currentChannels: AdminModelChannel[], saved: AdminSettings): AdminSettings {
@@ -1544,8 +1537,8 @@ function formatStorageBytes(bytes: number) {
 
 function parseTabJson(tab: "public", value: string): AdminSettings["public"] | null;
 function parseTabJson(tab: "private", value: string): AdminSettings["private"] | null;
-function parseTabJson(tab: AdminSettingsScope, value: string): AdminSettings[AdminSettingsScope] | null;
-function parseTabJson(tab: AdminSettingsScope, value: string): AdminSettings[AdminSettingsScope] | null {
+function parseTabJson(tab: AdminSettingsConfigScope, value: string): AdminSettings[AdminSettingsConfigScope] | null;
+function parseTabJson(tab: AdminSettingsConfigScope, value: string): AdminSettings[AdminSettingsConfigScope] | null {
     try {
         return tab === "public" ? normalizePublicSetting(JSON.parse(value) as Partial<AdminSettings["public"]>) : normalizePrivateSetting(JSON.parse(value) as Partial<AdminSettings["private"]>);
     } catch {
@@ -1553,7 +1546,7 @@ function parseTabJson(tab: AdminSettingsScope, value: string): AdminSettings[Adm
     }
 }
 
-async function collectSettings(form: any, editorMode: Record<AdminSettingsScope, EditorMode>, jsonText: Record<AdminSettingsScope, string>, message: { error: (value: string) => void }) {
+async function collectSettings(form: any, editorMode: Record<AdminSettingsConfigScope, EditorMode>, jsonText: Record<AdminSettingsConfigScope, string>, message: { error: (value: string) => void }) {
     const values = normalizeSettings(form.getFieldsValue(true) as AdminSettings);
     if (editorMode.public === "json") {
         const publicSetting = parseTabJson("public", jsonText.public);

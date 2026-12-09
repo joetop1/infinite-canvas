@@ -77,6 +77,28 @@ test("official display fields survive pending status and are searchable", () => 
     );
 });
 
+test("combines maker, media type, function and serving channel for image upscaling", () => {
+    const settings = fixture();
+    const upscale = "google/nano-banana-3/upsample";
+    const edit = "google/nano-banana-3/edit";
+    const video = "fal-ai/kling-video/v3/pro/image-to-video";
+    settings.channels = [
+        { ...settings.channels[0], id: "fal", name: "Fal", protocol: "fal", models: [upscale, edit, video], modelCapabilities: { [upscale]: "image", [edit]: "image", [video]: "video" }, modelMetadata: { [upscale]: { category: "image-to-image" } } },
+        { ...settings.channels[0], id: "proxy", name: "MainAPIs", models: [upscale], modelCapabilities: { [upscale]: "image" } },
+    ];
+    const models = buildModelCatalog(settings);
+    const filters = { keyword: "", category: "image", vendor: "Google", feature: "图片放大", channel: "fal", status: "all" };
+    const [model] = filterModelCatalog(models, filters);
+    assert.equal(model.id, upscale);
+    assert.equal(model.vendor, "Google");
+    assert.equal(model.channel, "Fal");
+    assert.equal(filterModelCatalog(models, filters).length, 1);
+    assert.equal(filterModelCatalog(models, { ...filters, category: "video" }).length, 0);
+    assert.equal(filterModelCatalog(models, { ...filters, keyword: "图片放大", channel: "all" }).length, 2);
+    assert.equal(filterModelCatalog(models, { ...filters, vendor: "Fal" }).length, 0);
+    assert.equal(models.find((item) => item.id === video)?.vendor, "可灵");
+});
+
 test("catalog keeps each video resolution and its input-image fee together", () => {
     const s = fixture();
     s.modelCosts = [{ model: "movie", credits: 4.5, inputImageCredits: 1.5 }, { model: "movie", resolution: "480", credits: 3, inputImageCredits: 1.5 }, { model: "movie", resolution: "720", credits: 4.5, inputImageCredits: 1.5 }];

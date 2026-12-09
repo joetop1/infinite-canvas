@@ -1,6 +1,7 @@
 "use client";
 
 import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+import { modelFacetOptions } from "@/lib/model-facets";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Empty, Input, Select, Spin, Tag } from "antd";
@@ -21,6 +22,8 @@ export default function ModelsPage() {
     const [error, setError] = useState(false);
     const [keyword, setKeyword] = useState("");
     const [category, setCategory] = useState("all");
+    const [vendor, setVendor] = useState<string>();
+    const [feature, setFeature] = useState<string>();
     const [channel, setChannel] = useState("all");
     const [status, setStatus] = useState("all");
     const refresh = useCallback(() => {
@@ -43,15 +46,27 @@ export default function ModelsPage() {
     }, [refresh]);
 
     const models = useMemo(() => buildModelCatalog(settings?.modelChannel), [settings]);
-    const filtered = useMemo(() => filterModelCatalog(models, { keyword, category, channel, status }), [models, keyword, category, channel, status]);
+    const matchingModels = useMemo(() => filterModelCatalog(models, { keyword, category: "all", vendor, feature, channel, status }), [models, keyword, vendor, feature, channel, status]);
+    const filtered = category === "all" ? matchingModels : matchingModels.filter((model) => model.category === category);
     const channels = useMemo(() => [...new Map(models.map((model) => [model.channelKey, { label: model.channel, value: model.channelKey }])).values()], [models]);
+    const vendors = useMemo(() => modelFacetOptions(models.map((model) => model.vendor)), [models]);
+    const features = useMemo(() => modelFacetOptions(models.map((model) => model.type)), [models]);
     const ready = models.filter((model) => model.status === "ready").length;
     const clearFilters = () => {
         setKeyword("");
         setCategory("all");
+        setVendor(undefined);
+        setFeature(undefined);
         setChannel("all");
         setStatus("all");
     };
+    const selectedFilters = [
+        { id: "type", value: modelCategories.find((item) => item.value === category)?.label, clear: () => setCategory("all") },
+        { id: "vendor", value: vendor, clear: () => setVendor(undefined) },
+        { id: "feature", value: feature, clear: () => setFeature(undefined) },
+        { id: "channel", value: channels.find((item) => item.value === channel)?.label || (channel !== "all" ? channel : ""), clear: () => setChannel("all") },
+        { id: "status", value: status === "all" ? "" : statuses[status as keyof typeof statuses].label, clear: () => setStatus("all") },
+    ].filter(({ value }) => value);
 
     return (
         <main className="h-full overflow-y-auto bg-background text-foreground">
@@ -88,29 +103,39 @@ export default function ModelsPage() {
                     </span>
                 </div>
 
-                <section className="space-y-4" aria-label="筛选模型">
-                    <div className="flex flex-col gap-3 md:flex-row">
+                <section className="space-y-3" aria-label="筛选模型">
+                    <div className="flex flex-wrap gap-2">
                         <Input
                             aria-label="搜索模型"
-                            placeholder="搜索模型名称、模型 ID 或渠道"
+                            placeholder="搜索模型名称、ID 或厂商"
                             value={keyword}
                             onChange={(event) => setKeyword(event.target.value)}
                             allowClear
                             prefix={<Search className="size-4 text-muted-foreground" />}
-                            className="md:!max-w-md"
+                            className="w-full sm:!w-64 lg:!w-72"
                         />
-                        <Select aria-label="筛选渠道" value={channel} onChange={setChannel} options={[{ label: "全部渠道", value: "all" }, ...channels]} className="w-full md:!w-44" />
-                        <Select aria-label="筛选状态" value={status} onChange={setStatus} options={[{ label: "全部状态", value: "all" }, ...Object.entries(statuses).map(([value, entry]) => ({ value, label: entry.label }))]} className="w-full md:!w-36" />
+                        <Select aria-label="筛选厂商" value={vendor} onChange={setVendor} placeholder="全部厂商" options={vendors} allowClear className="!w-32" />
+                        <Select aria-label="筛选功能" value={feature} onChange={setFeature} placeholder="全部功能" options={features} allowClear className="!w-36" />
+                        <Select aria-label="筛选渠道" value={channel} onChange={setChannel} options={[{ label: "全部渠道", value: "all" }, ...channels]} className="!w-36" />
+                        <Select aria-label="筛选状态" value={status} onChange={setStatus} options={[{ label: "全部状态", value: "all" }, ...Object.entries(statuses).map(([value, entry]) => ({ value, label: entry.label }))]} className="!w-28" />
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                         {[{ value: "all", label: "全部" }, ...modelCategories].map((item) => (
-                            <Button key={item.value} type={category === item.value ? "primary" : "default"} onClick={() => setCategory(item.value)}>
+                            <Button key={item.value} type={category === item.value ? "primary" : "default"} aria-pressed={category === item.value} onClick={() => setCategory(item.value)}>
                                 {item.label}
-                                <span className="ml-1 opacity-65">{item.value === "all" ? models.length : models.filter((model) => model.category === item.value).length}</span>
+                                <span className="ml-1 opacity-65">{item.value === "all" ? matchingModels.length : matchingModels.filter((model) => model.category === item.value).length}</span>
                             </Button>
                         ))}
-                        <span className="ml-auto text-sm text-muted-foreground">共 {filtered.length} 个结果</span>
+                        <span className="ml-auto text-sm text-muted-foreground" aria-live="polite">共 {filtered.length} 个结果</span>
                     </div>
+                    {selectedFilters.length > 0 || keyword.trim() ? (
+                        <div className="flex flex-wrap items-center gap-2" aria-label="已选筛选条件">
+                            {selectedFilters.map(({ id, value, clear }) => (
+                                <Tag key={id} closable={{ "aria-label": `清除筛选 ${value}` }} onClose={clear} className="!m-0">{value}</Tag>
+                            ))}
+                            <Button type="link" size="small" onClick={clearFilters}>清除筛选</Button>
+                        </div>
+                    ) : null}
                 </section>
 
                 {!settings && !error ? (
@@ -159,7 +184,7 @@ export default function ModelsPage() {
                                         <p className="mt-3 line-clamp-3 text-sm leading-6 text-muted-foreground" title={model.description}>
                                             {model.description}
                                         </p>
-                                        <p className="mt-2 break-words text-xs text-muted-foreground">{model.channel}</p>
+                                        <p className="mt-2 break-words text-xs text-muted-foreground">{[model.vendor, model.channel].filter(Boolean).join(" · ")}</p>
                                         {model.tags.length ? (
                                             <div className="mt-4 flex flex-wrap gap-2">
                                                 {model.tags.map((tag, i) => (
@@ -185,6 +210,13 @@ export default function ModelsPage() {
                                                         <span className="text-right font-medium tabular-nums">{price.credits === null ? "未设置" : numberFormat.format(price.credits)}{price.inputImageCredits !== undefined ? <span className="mt-1 block text-xs font-normal text-muted-foreground">+ {numberFormat.format(price.inputImageCredits)} 点 / 张输入图</span> : null}</span>
                                                     </div>
                                                 ))}
+                                                {model.imagePricing?.inputImageCredits !== undefined && (
+                                                    <div className="text-xs text-muted-foreground">
+                                                        {model.billingRule === "image_result_count"
+                                                            ? `每次另收 ${numberFormat.format(model.imagePricing.inputImageCredits)} 点输入图费，按最多 ${model.imagePricing.maxOutputImages} 张预扣，完成后按实际返回张数结算。`
+                                                            : `每张成图另收 ${numberFormat.format(model.imagePricing.inputImageCredits)} 点 × 参考图张数。`}
+                                                    </div>
+                                                )}
                                             </div>
                                         </div>
                                     </div>

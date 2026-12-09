@@ -1,5 +1,6 @@
 import { openRouterAspectRatio, openRouterImageBody } from "./protocols/openrouter-media";
-import { imageModelCapabilityError, isNanoBanana21Edit, normalizeNanoBanana21ImageConfig } from "@/lib/image-model-capabilities";
+import { hasEnumImageSize, imageModelCapabilityError, imageUpscaleFormats, imageUpscaleResolution, isNanoBanana21Edit, normalizeNanoBanana21ImageConfig } from "@/lib/image-model-capabilities";
+import { imagePricingRuleForModel } from "@/lib/image-pricing";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { fetchOpenRouterCatalog } from "@/lib/openrouter-catalog";
 import axios from "axios";
@@ -12,7 +13,7 @@ import { isMimoChannel, mimoModels } from "@/lib/mimo-tts";
 import { modelChannelAttributionHeaders } from "@/lib/model-channel";
 import { dataUrlToGeminiInlineData, geminiActionUrl, geminiDirectHeaders, geminiErrorMessage, isGeminiConfig, normalizeGeminiBaseUrl } from "@/lib/gemini";
 import { autoSyncImage, imageToDataUrl, resolveImageUrl, type UploadedImage } from "@/services/image-storage";
-import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, directAIProviderForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
+import { buildApiUrl, channelIdForActiveModel, channelProtocolForConfig, directAIProviderForConfig, localChannelForActiveModel, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { fetchAutoDLWorkflows } from "./autodl";
 import { tokenDanceRecoveryMessage } from "./protocols/tokendance";
@@ -792,6 +793,22 @@ async function requestGrokImageEditSingle(config: AiConfig, prompt: string, refe
     );
 }
 
+function imageUpscaleOutput(config: AiConfig) {
+    return imageUpscaleResolution(modelMetadataForConfig(config, config.model, "image"), config.quality);
+}
+
+function normalizeImageUpscaleConfig<T extends AiConfig>(config: T): T {
+    const formats = imageUpscaleFormats(modelMetadataForConfig(config, config.model, "image"));
+    const format = config.imageOutputFormat || "";
+    return { ...config, apiMode: "images", count: "1", size: "auto", streamImages: "", imageOutputFormat: formats.includes(format) ? format : "" };
+}
+
+function setImageEditPromptOrResolution(form: FormData, config: AiConfig, prompt: string) {
+    const resolution = imageUpscaleOutput(config);
+    if (resolution) form.set("resolution_name", resolution);
+    else form.set("prompt", withPromptGuard(config, withSystemPrompt(config, prompt)));
+}
+
 async function requestImageEditSingle(config: AiConfig, prompt: string, references: ReferenceImage[], params: ImageRequestParams): Promise<GeneratedImage[]> {
     if (isGeminiConfig(config)) return requestGeminiImageSingle(config, prompt, references, params);
     if (isGrok2APIImageConfig(config)) return requestGrokImageEditSingle(config, prompt, references, params);
@@ -799,7 +816,7 @@ async function requestImageEditSingle(config: AiConfig, prompt: string, referenc
     const mime = IMAGE_MIME;
     const formData = new FormData();
     formData.set("model", config.model);
-    formData.set("prompt", withPromptGuard(config, withSystemPrompt(config, prompt)));
+    setImageEditPromptOrResolution(formData, config, prompt);
     if (params.n > 1) formData.set("n", String(params.n));
     if (params.size) formData.set("size", params.size);
     if (config.imageOutputFormat) formData.set("output_format", config.imageOutputFormat);
@@ -976,10 +993,33 @@ async function requestAndParseImages(config: AiConfig, endpoint: string, request
     }
 }
 
+function normalizeRemoteImagePricingConfig<T extends AiConfig>(config: T, protocol: string): T {
+    if (config.channelMode !== "remote" || protocol !== "fal") return config;
+    const rule = imagePricingRuleForModel(useConfigStore.getState().publicSettings?.modelChannel.modelCosts, config.model);
+    if (!rule) return config;
+    const resultCount = rule === "image_result_count";
+    const useDefaultSize = resultCount && hasEnumImageSize(modelMetadataForConfig(config, config.model, "image"));
+    return {
+        ...config,
+        apiMode: "images",
+        streamImages: "",
+        ...(resultCount ? { count: "1" } : {}),
+        ...(useDefaultSize ? { size: "auto" } : {}),
+    };
+}
+
 async function requestImages(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], signal?: AbortSignal): Promise<GeneratedImage[]> {
     const protocol = channelProtocolForConfig(config);
-    config = normalizeNanoBanana21ImageConfig(config, protocol);
+    config = normalizeRemoteImagePricingConfig(normalizeNanoBanana21ImageConfig(config, protocol), protocol);
+    const upscaleResolution = imageUpscaleOutput(config);
+    if (upscaleResolution) {
+        config = normalizeImageUpscaleConfig(config);
+        prompt = "";
+    }
 	const translation = await findParameterTranslation(config);
+    if (translation && upscaleResolution) {
+        throw new ImageRequestError("此图片放大模型使用官方规范，请移除自定义参数转译后重试");
+    }
     if (translation && isNanoBanana21Edit(config.model, protocol)) {
         throw new ImageRequestError("Nano Banana 2.1 Edit 已有官方参数适配，请移除自定义参数转译后重试");
     }
@@ -1079,8 +1119,16 @@ function assertImageModelContract(config: AiConfig, references: ReferenceImage[]
 
 export async function createCanvasImageTask(config: AiConfig & { seedIndex?: number; seedCount?: number }, prompt: string, references: ReferenceImage[], options: CanvasImageTaskOptions = {}): Promise<CanvasImageTask> {
     const protocol = channelProtocolForConfig(config);
-    config = normalizeNanoBanana21ImageConfig(config, protocol);
+    config = normalizeRemoteImagePricingConfig(normalizeNanoBanana21ImageConfig(config, protocol), protocol);
+    const upscaleResolution = imageUpscaleOutput(config);
+    if (upscaleResolution) {
+        config = normalizeImageUpscaleConfig(config);
+        prompt = "";
+    }
 	const translation = await findParameterTranslation(config);
+    if (translation && upscaleResolution) {
+        throw new ImageRequestError("此图片放大模型使用官方规范，请移除自定义参数转译后重试");
+    }
     if (translation && isNanoBanana21Edit(config.model, protocol)) {
         throw new ImageRequestError("Nano Banana 2.1 Edit 已有官方参数适配，请移除自定义参数转译后重试");
     }
@@ -1216,7 +1264,7 @@ async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: num
         formData.set("_canvas_prompt", meta.prompt);
         if (meta.channelId) formData.set("_canvas_channel_id", meta.channelId);
         formData.set("model", config.model);
-        formData.set("prompt", withPromptGuard(config, withSystemPrompt(config, prompt)));
+        setImageEditPromptOrResolution(formData, config, prompt);
         if (params.n > 1) formData.set("n", String(params.n));
         if (params.quality && !config.codexCli) formData.set("quality", params.quality);
         if (config.responseFormatB64Json) formData.set("response_format", "b64_json");

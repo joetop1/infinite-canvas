@@ -45,6 +45,12 @@ func PrepareMediaContractInput(channel model.ModelChannel, name, endpoint string
 			out[key] = schema.Default
 		}
 	}
+	if entry.Description.Mode == model.MediaContractModeImageUpscale {
+		if endpoint != "/images/edits" || len(options) != 0 {
+			return nil, fmt.Errorf("请使用图片编辑入口提交待放大的图片")
+		}
+		return prepareImageUpscaleInput(entry, body, out)
+	}
 	bindings := entry.Description.Bindings
 	motion := entry.Description.Mode == model.VideoPolicyModeMotionTransfer
 	if motion && (endpoint != "/videos" || len(options) != 0) {

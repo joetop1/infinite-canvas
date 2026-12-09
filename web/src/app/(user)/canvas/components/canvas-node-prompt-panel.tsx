@@ -5,7 +5,7 @@ import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/
 import type { NodeGenerationContext } from "./canvas-node-generation";
 import { geminiVideoOperation, geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
 
-import { imageModelCapabilityError } from "@/lib/image-model-capabilities";
+import { imageModelCapabilityError, imageUpscaleContract, imageUpscaleResolution } from "@/lib/image-model-capabilities";
 import { supportsVideoEditing } from "@/lib/video-editing";
 
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
@@ -21,6 +21,7 @@ import { channelProtocolForConfig, defaultConfig, resolveModelForCapability, use
 import { omniReferenceLimits } from "@/lib/video-reference-mode";
 import { videoModelReferenceError } from "@/lib/model-picker-display";
 import { CreditSymbol, estimateCanvasVideoInputImages, imageCreditResolution, modelCreditRate, requestCreditCost, } from "@/constant/credits";
+import { imagePricingRuleForModel, imagePricingSummary } from "@/lib/image-pricing";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -84,7 +85,14 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const editModelError = node.metadata?.videoEditing && !videoTranslation && !geminiVideoOperation(config.model, channelProtocolForConfig(config)) && !supportsVideoEditing(config.model, channelProtocolForConfig(config)) ? "请选择已适配的视频编辑模型" : "";
     const videoReferenceError = editModelError || (mode === "video" && !node.metadata?.workflowRef ? videoModelReferenceError(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }), { hasImageReferences: hasVideoImageReferences, hasVideoReferences, hasAudioReferences }, modelMetadataForConfig(config, config.model)) : "");
     const hasImageReferences = hasImageContent || mentionReferences.some((reference) => reference.active && reference.kind === "image") || connectedNodes.some((item) => isCanvasImageNodeType(item.type));
-    const imageReferenceError = mode === "image" && !node.metadata?.workflowRef ? imageModelCapabilityError(modelMetadataForConfig(config, config.model, "image"), { hasReferences: hasImageReferences, panorama: isPanorama }) : "";
+    const imageMetadata = mode === "image" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model, "image") : undefined;
+    const imageUpscale = imageUpscaleContract(imageMetadata);
+    const imageReferenceCount = new Set([
+        ...(hasImageContent ? [node.id] : []),
+        ...mentionReferences.filter((item) => item.active && item.kind === "image").map((item) => item.nodeId),
+        ...connectedNodes.filter((item) => isCanvasImageNodeType(item.type)).map((item) => item.id),
+    ]).size;
+    const imageReferenceError = mode === "image" && !node.metadata?.workflowRef ? imageModelCapabilityError(imageMetadata, { hasReferences: hasImageReferences, ...(imageUpscale ? { referenceCount: imageReferenceCount } : {}), panorama: isPanorama }) : "";
     const modelError = videoReferenceError || imageReferenceError;
     const sourcePrompt = isPanorama ? node.metadata?.panoramaSourcePrompt || "" : node.metadata?.prompt || "";
     const [prompt, setPrompt] = useState(sourcePrompt);
@@ -93,6 +101,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const billingModel = workflowRef
         ? `workflow:${workflowRef.scope}:${workflowRef.channelId}:${workflowRef.kind}:${workflowRef.workflowId}`
         : config.model;
+    const imagePricing = mode === "image" && config.channelMode === "remote" && !workflowRef ? imagePricingRuleForModel(modelCosts, billingModel) : undefined;
     const videoPolicy = mode === "video" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, billingModel)?.generation_contract : undefined;
     const motionTransfer = videoPolicy?.mode === "motion_transfer";
     const motionInput = motionTransfer ? readVideoBillingInput("", true) : undefined;
@@ -104,9 +113,10 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         modelCosts,
         model: billingModel,
         resolution: mode === "video" ? config.vquality : undefined,
-        imageResolution: mode === "image" ? imageCreditResolution(config) : undefined,
-        count: mode === "image" ? config.count : 1,
-        requestCount: mode === "image" ? config.count : 1,
+        imageResolution: mode === "image" ? imageUpscaleResolution(imageMetadata, config.quality) || imageCreditResolution(config) : undefined,
+        imageUpscaleMaxInputs: imageUpscale ? imageUpscale.maxReferences ?? 1 : undefined,
+        count: mode === "image" ? imageUpscale ? imageReferenceCount : config.count : 1,
+        requestCount: mode === "image" && !imageUpscale ? config.count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
         sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
         videoPolicy,
@@ -128,12 +138,12 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     };
 
     const isGeminiUpscale = mode === "video" && geminiVideoOperation(config.model, channelProtocolForConfig(config)) === "upscale";
-    const canSubmit = node.metadata?.status === "stopped" || (motionTransfer ? !motionError : videoTranslation
+    const canSubmit = node.metadata?.status === "stopped" || (imageUpscale ? hasImageReferences : motionTransfer ? !motionError : videoTranslation
         ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage)
         : (isGeminiUpscale && hasVideoReferences) || Boolean(prompt.trim()) || (mode !== "text" && Boolean(node.metadata?.workflowRef)) || (mode === "video" && isAutoDLConfig(config) && getAutoDLCapabilities(autodlWorkflow)?.promptRequired === false) || (isPanorama && (hasImageContent || mentionReferences.length > 0)));
 
     const submit = () => {
-        const text = videoTranslation || motionTransfer ? "" : prompt.trim();
+        const text = videoTranslation || motionTransfer || imageUpscale ? "" : prompt.trim();
         if (!canSubmit || generating || isStopping || modelError) return;
         onGenerate(node.id, mode, text);
     };
@@ -148,7 +158,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
             onWheel={(event) => event.stopPropagation()}
         >
             <CanvasNodeReferenceBar nodeId={node.id} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} movableIds={movableReferenceIds} onMove={onMoveReference} onStartSelection={onStartReferenceSelection} />
-            {videoTranslation || motionTransfer ? <div className="px-3 py-2 text-sm" style={{ color: theme.node.muted }}>{motionTransfer ? motionError || "已连接一张角色图和一段驱动视频" : "连接一段原视频并选择目标语言。"}</div> : <CanvasPromptChipInput
+            {imageUpscale || videoTranslation || motionTransfer ? <div className="px-3 py-2 text-sm" style={{ color: theme.node.muted }}>{imageUpscale ? "连接或选中原图，再设置输出分辨率。" : motionTransfer ? motionError || "已连接一张角色图和一段驱动视频" : "连接一段原视频并选择目标语言。"}</div> : <CanvasPromptChipInput
                 value={isGeminiUpscale ? "" : prompt}
                 readOnly={isGeminiUpscale}
                 references={mentionReferences}
@@ -161,7 +171,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                    {videoTranslation || motionTransfer ? null : <>
+                    {imageUpscale || videoTranslation || motionTransfer ? null : <>
                     <Tooltip title="放大编辑">
                         <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={() => setExpanded(true)} aria-label="放大编辑" />
                     </Tooltip>
@@ -195,20 +205,20 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                     )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                    {(mode === "video" && !videoTranslation && !motionTransfer) || (mode === "image" && !isPanorama) ? (
+                    {(mode === "video" && !videoTranslation && !motionTransfer) || (mode === "image" && !imageUpscale && !isPanorama) ? (
                         <CanvasCameraControl value={node.metadata?.cameraControl} onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })} buttonClassName="!h-10 !min-w-[92px] !justify-start !rounded-full !px-3" />
                     ) : null}
                 <Button
                     type="primary"
                     danger={showStop}
                     className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
-                    disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit || modelError))}
+                    disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit || Boolean(modelError)))}
                     onClick={canStop ? () => onStop(node.id) : submit}
                     aria-label={canStop ? stopFailed ? "重试停止" : "停止" : isStopping ? "停止中" : "生成"}
                 >
                     <span className="relative inline-flex">
                         <span className={`flex items-center gap-1.5${showStop ? " invisible" : ""}`}>
-                            <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums">{actualBilling ? "预扣" : null}{credits === null ? "估价待确认" : <><CreditSymbol />{credits.toLocaleString()}</>}</span>
+                            <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums">{imagePricing ? (imagePricing === "image_result_count" ? "预扣" : "按档计费") : <>{actualBilling ? "预扣" : null}{credits === null ? "估价待确认" : <><CreditSymbol />{credits.toLocaleString()}</>}</>}</span>
                             {generating ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
                         </span>
                         {showStop ? <span className="absolute inset-0 flex items-center justify-center">
@@ -218,6 +228,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 </Button>
                 </div>
             </div>
+            {imagePricing ? <div className="mt-1 text-[11px] opacity-70">{imagePricingSummary(imagePricing)}</div> : null}
             {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {modelError ? <div className="mt-1 text-xs text-red-500">{modelError}</div> : null}
             <Modal title="编辑提示词" open={expanded && !videoTranslation && !motionTransfer} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>

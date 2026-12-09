@@ -13,7 +13,7 @@ import { adminLayoutStyle } from "@/lib/app-theme";
 import { useUserStore } from "@/stores/use-user-store";
 
 const settingsPath = "/admin/settings";
-const settingsScopeLabels: Record<AdminSettingsScope, string> = { public: "公开配置", private: "私有配置" };
+const settingsScopeLabels: Record<AdminSettingsScope, string> = { public: "公开配置", private: "私有配置", models: "模型管理" };
 
 function selectSettingsScope(event: MouseEvent<HTMLAnchorElement>, scope: AdminSettingsScope) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -107,7 +107,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                                 key: settingsPath,
                                 icon: <SettingOutlined />,
                                 label: "系统设置",
-                                children: (["public", "private"] as const).map((scope) => {
+                                children: (["public", "private", "models"] as const).map((scope) => {
                                     const key = `${settingsPath}#${scope}`;
                                     const label = settingsScopeLabels[scope];
                                     const linkStyle = { color: "inherit", display: "block" };

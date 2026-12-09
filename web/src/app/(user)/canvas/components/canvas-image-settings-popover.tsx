@@ -7,9 +7,12 @@ import { Button } from "antd";
 
 import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@/components/image-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { hasEnumImageSize, imageUpscaleResolution } from "@/lib/image-model-capabilities";
+import { imagePricingRuleForModel } from "@/lib/image-pricing";
 import { isKIESeedreamLayerDecompositionModel } from "@/lib/kie-models";
+import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { AiConfig } from "@/stores/use-config-store";
+import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 type CanvasImageSettingsPopoverProps = {
     config: AiConfig;
@@ -34,9 +37,13 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
     const quality = config.quality || "auto";
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
+    const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
+    const imageResultCount = config.channelMode === "remote" && imagePricingRuleForModel(modelCosts, config.model) === "image_result_count";
     const layerDecomposition = isKIESeedreamLayerDecompositionModel(config.model);
-    const effectiveShowSize = showSize && !layerDecomposition;
-    const effectiveShowCount = showCount && !layerDecomposition;
+    const metadata = modelMetadataForConfig(config, config.model, "image");
+    const upscaleResolution = imageUpscaleResolution(metadata, quality);
+    const effectiveShowSize = showSize && !upscaleResolution && !layerDecomposition && !(imageResultCount && hasEnumImageSize(metadata));
+    const effectiveShowCount = showCount && !upscaleResolution && !layerDecomposition && !imageResultCount;
     const updateOpen = (nextOpen: boolean) => {
         setOpen(nextOpen);
         onOpenChange?.(nextOpen);
@@ -79,7 +86,7 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
                             </>
                         ) : (
                             <>
-                                {imageQualityLabel(quality)}
+                                {upscaleResolution || imageQualityLabel(quality)}
                                 {effectiveShowCount ? <> · {count} 张</> : null}
                             </>
                         )}

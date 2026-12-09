@@ -170,6 +170,8 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	credits := 0.0
 	var billing service.RequestBilling
+	var imageQuote service.ImageBillingQuote
+	imagePolicyBilling := false
 	if userChannelID == "" {
 		billing, err = service.LoadRequestBilling(modelName)
 		if err != nil {
@@ -181,14 +183,24 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 			FailError(w, err)
 			return
 		}
-		switch billing.Rule {
-		case "":
+		if err := billing.ValidateImageUpscaleBilling(channel); err != nil {
+			Fail(w, err.Error())
+			return
+		}
+		_, imageUpscale := channel.ImageUpscalePolicies[modelName]
+		if imageUpscale && path != "/images/edits" {
+			Fail(w, "请使用图片编辑入口提交待放大的图片")
+			return
+		}
+		imagePolicyBilling = service.IsImagePolicyBillingRule(billing.Rule) || imageUpscale && billing.Rule == model.BillingRulePerImage
+		switch {
+		case billing.Rule == "":
 			if !nanoEdit {
 				credits = billing.Rate("") * float64(readAIRequestCount(body, contentType, false))
 			}
-		case model.BillingRulePerRequest:
+		case billing.Rule == model.BillingRulePerRequest:
 			credits = billing.Rate("")
-		case model.BillingRulePerImage:
+		case billing.Rule == model.BillingRulePerImage || imagePolicyBilling:
 			if !strings.HasPrefix(path, "/images/") || strings.TrimSpace(channel.ParameterTranslation) != "" {
 				Fail(w, "按张计费需要可核对出图数量的图片接口")
 				return
@@ -224,13 +236,21 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	body, contentType, upstreamPath = prepared.body, prepared.contentType, prepared.path
-	if billing.Rule == model.BillingRulePerImage {
+	if billing.Rule == model.BillingRulePerImage || imagePolicyBilling {
 		payload, err := preparedImageBillingPayload(prepared)
 		if err != nil {
 			Fail(w, err.Error())
 			return
 		}
-		credits, err = billing.ImageCredits(channel, payload)
+		if imagePolicyBilling {
+			imageQuote, err = billing.ImagePolicyQuote(channel, payload)
+			if err == nil {
+				body, err = json.Marshal(payload)
+				credits = imageQuote.Reserve
+			}
+		} else {
+			credits, err = billing.ImageCredits(channel, payload)
+		}
 		if err != nil {
 			Fail(w, err.Error())
 			return
@@ -253,13 +273,21 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
+	if imageQuote.Reserve > 0 {
+		if ctx.Err() != nil {
+			return
+		}
+		// Once reserved, finish the bounded provider request and settlement
+		// even if the browser disconnects or the canvas task is cancelled.
+		request = request.WithContext(context.WithoutCancel(ctx))
+	}
 	if credits > 0 {
 		if err := service.ConsumeUserCredits(user.ID, modelName, credits, upstreamPath); err != nil {
 			FailError(w, err)
 			return
 		}
 	}
-	copyAIResponse(w, request, channel, aiLogContext{
+	logContext := aiLogContext{
 		StartedAt:       startedAt,
 		Endpoint:        path,
 		Method:          http.MethodPost,
@@ -269,9 +297,27 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 		UserDisplayName: firstNonEmpty(user.DisplayName, user.Username),
 		Credits:         credits,
 		RequestBody:     summarizeAIRequest(body, contentType, redactVideoFrames),
-	}, func() {
-		if credits > 0 && ctx.Err() == nil {
-			if err := service.RefundUserCredits(user.ID, modelName, credits, upstreamPath); err != nil {
+	}
+	if imageQuote.Reserve > 0 {
+		logContext.settleImageCount = func(outputCount int) (float64, error) {
+			final, err := imageQuote.FinalCredits(outputCount)
+			if err != nil {
+				return 0, err
+			}
+			if err := service.RefundImageBillingDifference(user.ID, modelName, imageQuote.Reserve-final, upstreamPath); err != nil {
+				log.Printf("AI image settlement failed: user=%s model=%s err=%v", user.ID, modelName, err)
+				return 0, fmt.Errorf("图片费用结算失败，请联系管理员")
+			}
+			return final, nil
+		}
+	}
+	copyAIResponse(w, request, channel, logContext, func() {
+		if credits > 0 && (imageQuote.Reserve > 0 || ctx.Err() == nil) {
+			refund := service.RefundUserCredits
+			if imageQuote.Reserve > 0 {
+				refund = service.RefundImageBillingDifference
+			}
+			if err := refund(user.ID, modelName, credits, upstreamPath); err != nil {
 				log.Printf("AI proxy refund credits failed: user=%s model=%s credits=%g err=%v", user.ID, modelName, credits, err)
 			}
 		}
@@ -286,16 +332,17 @@ func geminiStreamRequested(body []byte) bool {
 }
 
 type aiLogContext struct {
-	StartedAt       time.Time
-	Endpoint        string
-	Method          string
-	Model           string
-	Channel         model.ModelChannel
-	UserID          string
-	UserDisplayName string
-	Credits         float64
-	RequestBody     string
-	OutcomeKnown    bool
+	StartedAt        time.Time
+	Endpoint         string
+	Method           string
+	Model            string
+	Channel          model.ModelChannel
+	UserID           string
+	UserDisplayName  string
+	Credits          float64
+	RequestBody      string
+	OutcomeKnown     bool
+	settleImageCount func(int) (float64, error)
 }
 
 func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.ModelChannel, logContext aiLogContext, onFailure func()) {

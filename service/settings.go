@@ -68,7 +68,13 @@ func SaveSettings(settings model.Settings) (model.Settings, error) {
 		return model.Settings{}, err
 	}
 	keepPrivateAPIKeys(&settings, normalizeSettings(saved))
+	if err := validateImagePricingChannels(activePrices, settings.Private.Channels); err != nil {
+		return model.Settings{}, err
+	}
 	if err := validateVideoChannelPolicies(settings.Private.Channels); err != nil {
+		return model.Settings{}, err
+	}
+	if err := validateImageUpscalePolicies(settings.Private.Channels, normalizePrivateSetting(saved.Private).Channels, activePrices); err != nil {
 		return model.Settings{}, err
 	}
 	keepPrivateAuthSecrets(&settings, normalizeSettings(saved))

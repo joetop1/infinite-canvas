@@ -4,7 +4,9 @@ import { motionTransferInputError } from "@/lib/media-contract";
 import { isSeedAudioVideoTranslation, supportsSeedAudioTargetLanguage } from "@/lib/seed-audio-video-translation";
 import type { NodeGenerationContext } from "./canvas-node-generation";
 import { geminiVideoUsesSourceDuration } from "@/lib/gemini-omni-video";
+import { imageUpscaleContract, imageUpscaleResolution } from "@/lib/image-model-capabilities";
 import { modelMetadataForConfig } from "@/lib/openrouter-catalog";
+import { imagePricingRuleForModel, imagePricingSummary } from "@/lib/image-pricing";
 
 import type { CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Video } from "lucide-react";
@@ -42,8 +44,11 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = node.metadata?.generationMode || "image";
     const config = buildNodeConfig(globalConfig, node, mode);
+    const imagePricing = mode === "image" && config.channelMode === "remote" ? imagePricingRuleForModel(modelCosts, config.model) : undefined;
     const videoTranslation = mode === "video" && !node.metadata?.workflowRef && isSeedAudioVideoTranslation(config.model, channelProtocolForConfig(config));
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const imageMetadata = mode === "image" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model, "image") : undefined;
+    const imageUpscale = imageUpscaleContract(imageMetadata);
     const videoPolicy = mode === "video" && !node.metadata?.workflowRef ? modelMetadataForConfig(config, config.model)?.generation_contract : undefined;
     const motionTransfer = videoPolicy?.mode === "motion_transfer";
     const motionInput = motionTransfer ? readVideoBillingInput("", true) : undefined;
@@ -55,9 +60,10 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
         modelCosts,
         model: config.model,
         resolution: mode === "video" ? config.vquality : undefined,
-        imageResolution: mode === "image" ? imageCreditResolution(config) : undefined,
-        count: mode === "image" ? count : 1,
-        requestCount: mode === "image" ? count : 1,
+        imageResolution: mode === "image" ? imageUpscaleResolution(imageMetadata, config.quality) || imageCreditResolution(config) : undefined,
+        imageUpscaleMaxInputs: imageUpscale ? imageUpscale.maxReferences ?? 1 : undefined,
+        count: mode === "image" ? imageUpscale ? inputSummary.imageCount : count : 1,
+        requestCount: mode === "image" && !imageUpscale ? count : 1,
         seconds: mode === "video" ? config.videoSeconds : undefined,
         sourceVideoSeconds: sourceDurationMs ? sourceDurationMs / 1000 : undefined,
         videoPolicy,
@@ -71,7 +77,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
-    const canGenerate = motionTransfer ? !motionError : videoTranslation ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage) : (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
+    const canGenerate = imageUpscale ? inputSummary.imageCount > 0 && inputSummary.imageCount <= (imageUpscale.maxReferences || 1) : motionTransfer ? !motionError : videoTranslation ? sourceVideos?.length === 1 && supportsSeedAudioTargetLanguage(config.videoTargetLanguage) : (mode !== "text" && Boolean(node.metadata?.workflowRef)) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
     const falTextVideoBlocked = mode === "video" && !node.metadata?.workflowRef && inputSummary.imageCount > 0 && isFalTextToVideoModel(config.model, channelProtocolForConfig({ ...config, model: config.model, videoModel: config.model }));
 
     return (
@@ -162,12 +168,13 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoFram
             >
                 <span className="inline-flex items-center gap-1.5">
                     <span className="inline-flex items-center gap-1">
-                        {node.metadata?.workflowRef ? "工作流" : <>{actualBilling ? "预扣" : null}{credits === null ? "估价待确认" : <><CreditSymbol />{credits.toLocaleString()}</>}</>}
+                        {node.metadata?.workflowRef ? "工作流" : imagePricing ? (imagePricing === "image_result_count" ? "预扣" : "按档计费") : <>{actualBilling ? "预扣" : null}{credits === null ? "估价待确认" : <><CreditSymbol />{credits.toLocaleString()}</>}</>}
                     </span>
                     {isRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
                     <span>开始生成</span>
                 </span>
             </Button>
+            {imagePricing && !node.metadata?.workflowRef ? <div className="mt-1 text-[11px] opacity-70">{imagePricingSummary(imagePricing)}</div> : null}
             {actualBilling ? <div className="mt-1 text-[11px] opacity-70">{sourceBilling && billingRate ? `按原视频时长预扣（${billingRate.credits} 点／秒）` : motionTransfer ? videoPolicy?.prechargeBasis === "estimated_output_duration" ? "按预计成片时长预扣" : "按驱动视频时长预扣" : geminiVideoUsesSourceDuration(config.model) ? "按15秒保守预扣视频费用" : "视频部分预扣估算"}，待官方完整账单 × {billingRate?.billingMultiplier} 倍结算，多退少补{!billingRate?.billingRule || billingRate.inputTokenCreditsPerMillion !== undefined ? "，输入 Token 用量另以账单为准" : ""}。</div> : null}
             {motionError ? <div className="mt-1 text-xs opacity-70">{motionError}</div> : null}
             {falTextVideoBlocked ? <div className="mt-1 text-xs text-red-500">当前文生视频模型不支持参考图，已阻止生成；请改选图生视频或参考图生视频模型。</div> : null}
