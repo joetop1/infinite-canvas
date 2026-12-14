@@ -145,6 +145,21 @@ func TestSplitVideoSettingsAndSettlement(t *testing.T) {
 		!reflect.DeepEqual(refreshed.Private.Channels[0].VideoPolicies, channel.VideoPolicies) {
 		t.Fatalf("prices or policies changed on refresh: %v", err)
 	}
+	if refreshed.Private.Channels[0].APIKey != "" {
+		t.Fatal("admin settings returned the channel credential")
+	}
+	if _, err := SaveSettings(refreshed); err != nil {
+		t.Fatalf("saving refreshed admin settings: %v", err)
+	}
+	persisted, err := repository.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(persisted.Public.ModelChannel.ModelCosts, costs) ||
+		!reflect.DeepEqual(persisted.Private.Channels[0].VideoPolicies, channel.VideoPolicies) ||
+		persisted.Private.Channels[0].APIKey != channel.APIKey {
+		t.Fatal("saving refreshed admin settings changed prices, policies, or the channel credential")
+	}
 	t.Logf("saved and refreshed three video policies and 9 split prices; %d existing price rows were unchanged", len(original))
 
 	user := model.User{ID: "split-video-test", Username: "split-video-test", Credits: 1000}

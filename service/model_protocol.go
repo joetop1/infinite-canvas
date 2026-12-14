@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sort"
@@ -10,16 +11,16 @@ import (
 )
 
 const (
-	ModelChannelProtocolOpenAI    = "openai"
+	ModelChannelProtocolOpenAI     = "openai"
 	ModelChannelProtocolOpenRouter = "openrouter"
-	ModelChannelProtocolGrok2API  = "grok2api"
-	ModelChannelProtocolAPIMart   = "apimart"
-	ModelChannelProtocolKIE       = "kie"
-	ModelChannelProtocol88API     = "88api"
-	ModelChannelProtocolAutoDL    = "autodl"
-	ModelChannelProtocolArk       = "ark"
-	ModelChannelProtocolFal       = "fal"
-	ModelChannelProtocolReplicate = "replicate"
+	ModelChannelProtocolGrok2API   = "grok2api"
+	ModelChannelProtocolAPIMart    = "apimart"
+	ModelChannelProtocolKIE        = "kie"
+	ModelChannelProtocol88API      = "88api"
+	ModelChannelProtocolAutoDL     = "autodl"
+	ModelChannelProtocolArk        = "ark"
+	ModelChannelProtocolFal        = "fal"
+	ModelChannelProtocolReplicate  = "replicate"
 	ModelChannelProtocolTokenDance = "tokendance"
 )
 
@@ -36,7 +37,23 @@ type modelProtocolRule struct {
 }
 
 var modelProtocolRegistry map[string]modelProtocolAdapter
-var modelProtocolIDs = []string{ModelChannelProtocolOpenRouter,ModelChannelProtocolOpenAI, ModelChannelProtocolGemini, ModelChannelProtocolGrok2API, ModelChannelProtocolMiniMax, ModelChannelProtocolAPIMart, ModelChannelProtocolKIE, ModelChannelProtocolMiMo, ModelChannelProtocol88API, ModelChannelProtocolAutoDL, ModelChannelProtocolArk, ModelChannelProtocolFal, ModelChannelProtocolReplicate, ModelChannelProtocolTokenDance}
+var modelProtocolIDs = []string{
+	ModelChannelProtocolOpenRouter,
+	ModelChannelProtocolOpenAI,
+	ModelChannelProtocolGemini,
+	ModelChannelProtocolGrok2API,
+	ModelChannelProtocolMiniMax,
+	ModelChannelProtocolAPIMart,
+	ModelChannelProtocolKIE,
+	ModelChannelProtocolMiMo,
+	ModelChannelProtocol88API,
+	ModelChannelProtocolAutoDL,
+	ModelChannelProtocolArk,
+	ModelChannelProtocolFal,
+	ModelChannelProtocolReplicate,
+	ModelChannelProtocolTokenDance,
+	ModelChannelProtocolUCloud,
+}
 
 func init() {
 	compatible := modelProtocolAdapter{
@@ -47,16 +64,23 @@ func init() {
 		models:    fetchOpenAIAdminChannelModels,
 		testModel: testOpenAIChannelModel,
 	}
-	modelProtocolRegistry = make(map[string]modelProtocolAdapter, 11)
+	modelProtocolRegistry = make(map[string]modelProtocolAdapter, len(modelProtocolIDs))
 	for _, id := range modelProtocolIDs {
 		modelProtocolRegistry[id] = compatible
 	}
 	openRouter := compatible
-	openRouter.models = func(channel model.ModelChannel) ([]string, error) { catalog, err := FetchOpenRouterCatalog(channel); return catalog.Models, err }
+	openRouter.models = func(channel model.ModelChannel) ([]string, error) {
+		catalog, err := FetchOpenRouterCatalog(channel)
+		return catalog.Models, err
+	}
 	openRouter.testModel = func(channel model.ModelChannel, name string) (string, error) {
 		catalog, err := FetchOpenRouterCatalog(channel)
-		if err != nil { return "", err }
-		if _, found := catalog.ModelCapabilities[name]; !found { return "", fmt.Errorf("OpenRouter 当前目录没有此模型") }
+		if err != nil {
+			return "", err
+		}
+		if _, found := catalog.ModelCapabilities[name]; !found {
+			return "", fmt.Errorf("OpenRouter 当前目录没有此模型")
+		}
 		return "OpenRouter 渠道连接正常，模型已在目录中；实际生成请在创作台验收。", nil
 	}
 	modelProtocolRegistry[ModelChannelProtocolOpenRouter] = openRouter
@@ -74,14 +98,42 @@ func init() {
 	minimax.buildURL = func(channel model.ModelChannel, path string) string {
 		return normalizeModelChannelBaseURL(channel.BaseURL) + path
 	}
-	minimax.models = func(model.ModelChannel) ([]string, error) { return MiniMaxModels(), nil }
-	minimax.testModel = func(_ model.ModelChannel, modelName string) (string, error) {
+	minimax.models = func(channel model.ModelChannel) ([]string, error) {
+		models := MiniMaxModels()
+		if isMiniMaxOfficialChannel(channel) {
+			models = append(models, miniMaxImageModels[:]...)
+		} else if isMiniMaxMetasoChannel(channel) {
+			models = append(models, miniMaxImageModels[0])
+		}
+		return models, nil
+	}
+	minimax.testModel = func(channel model.ModelChannel, modelName string) (string, error) {
+		if IsMiniMaxOfficialImageChannel(channel, modelName) {
+			return "MiniMax 官方图片模型配置格式已通过，请在图片创作台验证实际生成。", nil
+		}
+		if IsMiniMaxMetasoImageChannel(channel, modelName) {
+			return "请在图片创作台测试秘塔 H3 Image。", nil
+		}
 		if IsMiniMaxTTSModelName(modelName) {
 			return "MiniMax TTS 模型配置格式已通过。后台不会执行付费语音生成，请在画布中验证实际生成。", nil
 		}
 		return "MiniMax-H3 是异步视频模型，请在视频创作台测试生成。", nil
 	}
 	modelProtocolRegistry[ModelChannelProtocolMiniMax] = minimax
+
+	ucloud := compatible
+	ucloud.buildURL = minimax.buildURL
+	ucloud.models = func(model.ModelChannel) ([]string, error) {
+		return []string{"MiniMax-H3", "minimax-h3-lite", "Qwen-Image-2.1", "MiniMax-H3-Image", "indextts2.5", "indextts2"}, nil
+	}
+	ucloud.testModel = func(channel model.ModelChannel, _ string) (string, error) {
+		_, err := ucloudRequest(context.Background(), channel, "/minimax/v2/query/point_packages", nil)
+		if err != nil {
+			return "", err
+		}
+		return "UCloud 连接及鉴权通过", nil
+	}
+	modelProtocolRegistry[ModelChannelProtocolUCloud] = ucloud
 
 	mimo := compatible
 	mimo.models = func(model.ModelChannel) ([]string, error) {
@@ -167,6 +219,7 @@ func init() {
 
 // 发现模型、配置测试与生成的命中规则不同，分别保留原有优先级。
 var modelDiscoveryRules = []modelProtocolRule{
+	{ModelChannelProtocolUCloud, func(channel model.ModelChannel, _ string) bool { return IsUCloudChannel(channel) }},
 	{ModelChannelProtocolOpenRouter, func(channel model.ModelChannel, _ string) bool { return IsOpenRouterChannel(channel) }},
 	{ModelChannelProtocolAutoDL, func(channel model.ModelChannel, _ string) bool { return IsAutoDLChannel(channel) }},
 	{ModelChannelProtocolGemini, func(channel model.ModelChannel, _ string) bool { return IsGeminiChannel(channel) }},
@@ -181,6 +234,7 @@ var modelDiscoveryRules = []modelProtocolRule{
 }
 
 var modelConfigTestRules = []modelProtocolRule{
+	{ModelChannelProtocolUCloud, func(channel model.ModelChannel, _ string) bool { return IsUCloudChannel(channel) }},
 	{ModelChannelProtocolOpenRouter, func(channel model.ModelChannel, _ string) bool { return IsOpenRouterChannel(channel) }},
 	{ModelChannelProtocolAutoDL, func(channel model.ModelChannel, _ string) bool { return IsAutoDLChannel(channel) }},
 	{ModelChannelProtocolMiniMax, func(channel model.ModelChannel, _ string) bool { return IsMiniMaxChannel(channel) }},

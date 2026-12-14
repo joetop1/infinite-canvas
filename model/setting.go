@@ -8,6 +8,7 @@ const (
 	SettingKeyPublic                 SettingKey = "public"
 	SettingKeyPrivate                SettingKey = "private"
 	SettingKeyAgentSkillsInitialized SettingKey = "agent-skills-initialized"
+	SettingKeyPromptSources          SettingKey = "prompt-sources"
 
 	StorageProviderTypeS3     = "s3"
 	StorageProviderTypeWebDAV = "webdav"
@@ -224,18 +225,19 @@ type SystemPromptSetting struct {
 }
 
 type PublicModelChannelInfo struct {
-	StrictContracts            bool              `json:"strictContracts,omitempty"`
-	ParameterTranslationModels []string          `json:"parameterTranslationModels,omitempty"`
-	ID                         string            `json:"id"`
-	Protocol                   string            `json:"protocol"`
-	Name                       string            `json:"name"`
-	BaseURL                    string            `json:"baseUrl"`
-	Models                     []string          `json:"models"`
-	Weight                     int               `json:"weight"`
-	Timeout                    int               `json:"timeout"`
-	Enabled                    bool              `json:"enabled"`
-	Remark                     string            `json:"remark"`
-	Workflows                  []WorkflowSummary `json:"workflows,omitempty"`
+	StrictContracts            bool                `json:"strictContracts,omitempty"`
+	ParameterTranslationModels []string            `json:"parameterTranslationModels,omitempty"`
+	ParameterTranslationFields map[string][]string `json:"parameterTranslationFields,omitempty"`
+	ID                         string              `json:"id"`
+	Protocol                   string              `json:"protocol"`
+	Name                       string              `json:"name"`
+	BaseURL                    string              `json:"baseUrl"`
+	Models                     []string            `json:"models"`
+	Weight                     int                 `json:"weight"`
+	Timeout                    int                 `json:"timeout"`
+	Enabled                    bool                `json:"enabled"`
+	Remark                     string              `json:"remark"`
+	Workflows                  []WorkflowSummary   `json:"workflows,omitempty"`
 
 	ModelMetadata     map[string]json.RawMessage `json:"modelMetadata,omitempty"`
 	ModelCapabilities map[string]string          `json:"modelCapabilities,omitempty"`

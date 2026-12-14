@@ -96,6 +96,7 @@ func TestUpstreamErrorMessageReadsPlatformDetails(t *testing.T) {
 		{name: "replicate detail", body: `{"status":500,"detail":"Internal server error"}`, want: "Internal server error"},
 		{name: "fal plain text", body: `Unauthorized`, want: "Unauthorized"},
 		{name: "openai unchanged", body: `{"error":{"message":"bad size","type":"openai_error"}}`, want: "bad size"},
+		{name: "provider string error", body: `{"error":"图片尺寸无效"}`, want: "图片尺寸无效"},
 		{name: "new api unchanged", body: `{"msg":"额度不足"}`, want: "额度不足"},
 		{name: "html page still opaque", body: `<html><body>Bad Gateway</body></html>`, want: "AI 接口请求失败：502", status: 502},
 		{name: "empty still opaque", body: ``, want: "AI 接口请求失败：400"},

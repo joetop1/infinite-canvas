@@ -93,7 +93,11 @@ func AITTSVoices(w http.ResponseWriter, r *http.Request) {
 		Fail(w, "缺少模型名称")
 		return
 	}
-	proxyAIGetRequest(w, r, "/tts/voices?model="+url.QueryEscape(modelName))
+	path := "/tts/voices?model=" + url.QueryEscape(modelName)
+	if kind := strings.TrimSpace(r.URL.Query().Get("kind")); kind != "" {
+		path += "&kind=" + url.QueryEscape(kind)
+	}
+	proxyAIGetRequest(w, r, path)
 }
 
 func proxyAIGetRequest(w http.ResponseWriter, r *http.Request, path string) {
@@ -291,6 +295,20 @@ func proxyAIRequest(w http.ResponseWriter, r *http.Request, path string) {
 	service.SetModelChannelAuthHeader(request, channel)
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
+	}
+	if service.IsUCloudChannel(channel) && (path == "/images/generations" || path == "/images/edits") {
+		if err := service.PrepareUCloudImageRequest(request, channel); err != nil {
+			log.Printf("AI proxy prepare UCloud image failed: model=%s err=%v", modelName, err)
+			Fail(w, err.Error())
+			return
+		}
+	}
+	if service.IsUCloudChannel(channel) && path == "/audio/speech" {
+		if err := service.PrepareUCloudAudioRequest(request, channel); err != nil {
+			log.Printf("AI proxy prepare UCloud audio failed: model=%s err=%v", modelName, err)
+			Fail(w, err.Error())
+			return
+		}
 	}
 	if imageQuote.Reserve > 0 || actualFalImage {
 		if ctx.Err() != nil {
@@ -569,7 +587,13 @@ func readUpstreamAIErrorMessage(body []byte, statusCode int) string {
 			return message
 		}
 	}
-	// [CUSTOM] 非 JSON 的纯文本错误（网关、反向代理）比状态码更有信息量；
+	var textError struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &textError) == nil && strings.TrimSpace(textError.Error) != "" {
+		return textError.Error
+	}
+	// 非 JSON 的纯文本错误（网关、反向代理）比状态码更有信息量；
 	// HTML 页面与二进制噪声仍然只回状态码。
 	if message := readUpstreamPlainTextError(body); message != "" {
 		return message

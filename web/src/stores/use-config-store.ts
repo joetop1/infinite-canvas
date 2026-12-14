@@ -8,7 +8,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-import { directAIProviderForProtocol, isWorkflowProtocol, type DirectAIProvider, type ModelChannelProtocol } from "@/lib/model-channel";
+import { directAIProviderForProtocol, isWorkflowProtocol, miniMaxImageModels, type DirectAIProvider, type ModelChannelProtocol } from "@/lib/model-channel";
 import type { WorkflowRef, WorkflowSummary } from "@/lib/workflow-channel";
 import { apiGet } from "@/services/api/request";
 import type { AdminPublicSettings } from "@/services/api/admin";
@@ -66,6 +66,9 @@ export type AiConfig = {
     miniMaxTtsVoice: string;
     miniMaxTtsFormat: string;
     miniMaxTtsSpeed: string;
+    ucloudTtsVoice: string;
+    ucloudTtsLanguage: string;
+    ucloudTtsSpeed: string;
     videoSeconds: string;
     videoMode: string;
     videoEditing?: boolean;
@@ -111,7 +114,7 @@ export type AiConfig = {
         workflowAgent: string;
     };
     localChannels: LocalModelChannel[];
-    publicChannels: Array<{ strictContracts?: boolean; id?: string; protocol?: LocalModelChannel["protocol"]; name?: string; baseUrl?: string; models?: string[]; modelCapabilities?: ModelCapabilities; modelMetadata?: ModelMetadata; parameterTranslationModels?: string[]; workflows?: WorkflowSummary[]; weight?: number; timeout?: number; enabled?: boolean; remark?: string }>;
+    publicChannels: Array<{ strictContracts?: boolean; id?: string; protocol?: LocalModelChannel["protocol"]; name?: string; baseUrl?: string; models?: string[]; modelCapabilities?: ModelCapabilities; modelMetadata?: ModelMetadata; parameterTranslationModels?: string[]; parameterTranslationFields?: Record<string, string[]>; workflows?: WorkflowSummary[]; weight?: number; timeout?: number; enabled?: boolean; remark?: string }>;
     syncStorageConfig: boolean;
     syncWebDAVStorageConfig: boolean;
     activeChannelId: string;
@@ -152,6 +155,9 @@ export const defaultConfig: AiConfig = {
     miniMaxTtsVoice: "female-yujie",
     miniMaxTtsFormat: "mp3",
     miniMaxTtsSpeed: "1",
+    ucloudTtsVoice: "",
+    ucloudTtsLanguage: "ZH",
+    ucloudTtsSpeed: "1",
     videoSeconds: "6",
     videoMode: "std",
     videoNegativePrompt: "",
@@ -273,11 +279,12 @@ function isVideoModelName(model: string) {
         value.includes("seedance") ||
         value.includes("sora") ||
         value.includes("veo") ||
-        value.includes("kling") ||
+        (value.includes("kling") && !value.includes("image")) ||
         value.includes("hailuo") ||
-        value.includes("minimax-h3") ||
+        (value.includes("minimax-h3") && !miniMaxImageModels.some((name) => name.toLowerCase() === value)) ||
         value.includes("skyreels") ||
         value.includes("happyhorse") ||
+        value.includes("happywan") ||
         value.includes("runway") ||
         value.includes("aleph") ||
         value.includes("vidu") ||
@@ -480,6 +487,9 @@ export const useConfigStore = create<ConfigStore>()(
                         glmTtsFormat: config.glmTtsFormat || defaultConfig.glmTtsFormat,
                         glmTtsSpeed: config.glmTtsSpeed || defaultConfig.glmTtsSpeed,
                         geminiTtsVoice: config.geminiTtsVoice || defaultConfig.geminiTtsVoice,
+                        ucloudTtsVoice: config.ucloudTtsVoice || defaultConfig.ucloudTtsVoice,
+                        ucloudTtsLanguage: config.ucloudTtsLanguage || defaultConfig.ucloudTtsLanguage,
+                        ucloudTtsSpeed: config.ucloudTtsSpeed || defaultConfig.ucloudTtsSpeed,
                         systemPrompts: { ...defaultConfig.systemPrompts, ...(config.systemPrompts || {}) },
                         audioInstructions: config.audioInstructions || "",
                         videoSeconds: config.videoSeconds || "6",
@@ -578,13 +588,24 @@ export function channelIdForActiveModel(config: AiConfig) {
     const selectedChannelId = config.model === config.imageModel ? config.imageChannelId : config.model === config.videoModel ? config.videoChannelId : config.model === config.audioModel ? config.audioChannelId : config.model === config.textModel ? config.textChannelId : "";
     const selectedChannel = channels.find((channel) => channel.id === selectedChannelId);
     if (config.activeChannelId && channels.some((channel) => channel.id === config.activeChannelId && channel.models?.includes(config.model))) return config.activeChannelId;
+    const klingImage = config.model.toLowerCase().includes("kling") && isImageModelName(config.model);
     if (selectedChannel?.models?.includes(config.model)) return selectedChannelId;
-    const matchingChannel = channels.find((channel) => channel.models?.includes(config.model));
-    if (matchingChannel) return matchingChannel.id || "";
-    if (selectedChannel?.protocol === "gemini" || selectedChannel?.protocol === "autodl") return selectedChannelId;
+    if (klingImage && config.channelMode === "local" && (selectedChannel?.protocol === "gemini" || selectedChannel?.protocol === "autodl") && !selectedChannel.models?.length) return selectedChannelId;
+    if (!klingImage) {
+        const matchingChannel = channels.find((channel) => channel.models?.includes(config.model));
+        if (matchingChannel) return matchingChannel.id || "";
+        if (selectedChannel?.protocol === "gemini" || selectedChannel?.protocol === "autodl") return selectedChannelId;
+    }
     if (!selectedChannel) {
         const geminiChannel = channels.find((channel) => channel.protocol === "gemini" && (channel.models || []).includes(config.model));
         if (geminiChannel) return geminiChannel.id || "";
+    }
+    if (klingImage) {
+        const imageChannelId = [config.imageChannelId, config.videoChannelId, config.activeChannelId].find((id) =>
+            id && channels.some((channel) => channel.id === id && (channel.models?.includes(config.model) || (config.channelMode === "local" && !channel.models?.length))),
+        ) || channels.find((channel) => channel.id && channel.models?.includes(config.model) &&
+            modelMatchesCapability(config.model, "image", channel.protocol, channel.modelCapabilities))?.id;
+        if (imageChannelId) return imageChannelId;
     }
     if (modelMatchesCapability(config.model, "image") && config.imageChannelId) return config.imageChannelId;
     if (modelMatchesCapability(config.model, "video") && config.videoChannelId) return config.videoChannelId;

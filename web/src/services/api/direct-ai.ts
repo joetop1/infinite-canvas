@@ -7,8 +7,8 @@ import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { buildApiUrl, localChannelForActiveModel, type AiConfig, type DirectAIProvider } from "@/stores/use-config-store";
 import { directProtocolAdapters } from "./protocols/direct-registry";
-import { isPlainRecord, readPath, readString } from "./protocols/shared";
-import { tokenDanceRecoveryMessage, tokenDanceTaskID } from "./protocols/tokendance";
+import { firstHTTPURL, isPlainRecord, readDirectError, readPath, readString } from "./protocols/shared";
+import { tokenDanceKlingImageProtocol, tokenDanceRecoveryMessage, tokenDanceTaskID } from "./protocols/tokendance";
 import type { DirectProtocolAdapter, DirectVideoResponse } from "./protocols/types";
 
 type DirectRequestBody = Record<string, unknown> | FormData;
@@ -19,9 +19,24 @@ type DirectRequestPlan = { provider: DirectAIProvider; url: string; contentType:
 type TokenDanceDirectRequestPlan = { protocol?: string; formData?: boolean };
 type DirectImageResponse = { created?: number; data: Array<{ url?: string; b64_json?: string }> };
 type SerializedDirectBody = { body: unknown; references: DirectReference[] };
+type DirectRequestAuth = Pick<DirectProtocolAdapter, "authorization" | "rawAuthorization">;
 
 const DIRECT_REFERENCE_HOST = "direct-reference.invalid";
 const DIRECT_IMAGE_POLL_INTERVAL_MS = 2000;
+
+const metasoImageProtocol: Omit<DirectProtocolAdapter, "readCreatedVideoStatus" | "readVideoPoll"> = {
+    pollPath: (taskId) => `query/image_generation/${encodeURIComponent(taskId)}`,
+    readTaskId: (payload) => readString(readPath(payload, "task_id")),
+    readError: readDirectError,
+    readImagePoll(payload) {
+        const status = readPath(payload, "task.status");
+        const done = status === "succeeded";
+        const url = done ? firstHTTPURL(readPath(payload, "task.content.url")) : "";
+        const error = status === "failed" ? readString(readPath(payload, "task.error_message")) || "秘塔图片任务失败"
+            : done || status === "queued" || status === "running" ? "" : "秘塔图片任务返回了无效状态";
+        return { done, urls: url ? [url] : [], error };
+    },
+};
 
 export async function autoDLReferenceURL(reference: ReferenceImage | ReferenceVideo | ReferenceAudio, providerName = "AutoDL", allowServerContent = false) {
     for (const value of [reference.url, "dataUrl" in reference ? reference.dataUrl : ""]) {
@@ -61,20 +76,39 @@ function publicReferenceURL(value?: string, allowServerContent = false) {
     }
 }
 
-export async function requestDirectImages(config: AiConfig, provider: DirectAIProvider, endpoint: "/images/generations" | "/images/edits", body: DirectRequestBody, timeoutSeconds: number, signal?: AbortSignal): Promise<DirectImageResponse> {
+export async function requestDirectImages(config: AiConfig, provider: DirectAIProvider | "metaso" | "ucloud", endpoint: "/images/generations" | "/images/edits", body: DirectRequestBody, timeoutSeconds: number, signal?: AbortSignal): Promise<DirectImageResponse> {
     const startedAt = Date.now();
-    const { plan, requestBody, apiKey, protocol } = await prepareDirectRequest(config, provider, endpoint, body);
-    const created = await requestDirectJSON(protocol, plan.url, apiKey, plan.contentType, requestBody, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
+    let prepared;
+    let createHeaders: Record<string, string> | undefined;
+    if (provider === "metaso") {
+        const channel = requireDirectChannel(config);
+        const baseUrl = channel.baseUrl.trim().replace(/\/+$/, "");
+        prepared = {
+            plan: { url: `${baseUrl}/v2/image_generation`, contentType: "application/json", protocol: undefined },
+            requestBody: body, apiKey: channel.apiKey, protocol: metasoImageProtocol,
+        };
+    } else if (provider === "ucloud") {
+        const { prepareUCloudDirectImage } = await import("./ucloud");
+        const ucloudPrepared = await prepareUCloudDirectImage(config, body, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
+        prepared = ucloudPrepared;
+        createHeaders = ucloudPrepared.createHeaders;
+    } else {
+        prepared = await prepareDirectRequest(config, provider, endpoint, body);
+    }
+    const { plan, requestBody, apiKey, protocol } = prepared;
+    const createProtocol = createHeaders ? { ...protocol, headers: { ...protocol.headers, ...createHeaders } } : protocol;
+    const created = await requestDirectJSON(createProtocol, plan.url, apiKey, plan.contentType, requestBody, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
     const directUrls = protocol.readCreatedImageURLs?.(created) || [];
     if (directUrls.length) return directImageResponse(directUrls);
     const rawTaskId = protocol.readTaskId(created);
     if (!rawTaskId) throw new Error(protocol.readError(created) || "图片接口没有返回结果或任务 ID");
     const taskId = provider === "tokendance" ? tokenDanceTaskID(plan.protocol, rawTaskId) : rawTaskId;
+    const pollURL = provider === "metaso" ? new URL(protocol.pollPath(taskId), plan.url).href : provider === "ucloud" ? `${plan.url}/${protocol.pollPath(taskId)}` : "";
 
     for (;;) {
         const waitMs = Math.min(DIRECT_IMAGE_POLL_INTERVAL_MS, remainingTimeoutMs(startedAt, timeoutSeconds));
         await delay(waitMs, signal);
-        const payload = await requestDirectJSON(protocol, directPollURL(config, protocol, taskId), apiKey, "", undefined, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
+        const payload = await requestDirectJSON(protocol, pollURL || directPollURL(config, protocol, taskId), apiKey, "", undefined, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
         const result = protocol.readImagePoll(payload);
         if (result.error) throw new Error(result.error);
         if (result.urls.length) return directImageResponse(result.urls);
@@ -106,17 +140,22 @@ export async function pollDirectVideoTask(config: AiConfig, provider: DirectAIPr
     return protocol.readVideoPoll(payload, pollId, config.model || config.videoModel);
 }
 
-export async function requestDirectAudioURL(config: AiConfig, provider: DirectAIProvider, body: DirectRequestBody, signal?: AbortSignal) {
+export async function requestDirectAudioURL(config: AiConfig, provider: DirectAIProvider | "ucloud", body: DirectRequestBody, signal?: AbortSignal) {
     const startedAt = Date.now();
     const timeoutSeconds = Number(config.timeout) || 600;
-    const { plan, requestBody, apiKey, protocol } = await prepareDirectRequest(config, provider, "/audio/speech", body);
+    const prepared = provider === "ucloud"
+        ? await (await import("./ucloud")).prepareUCloudDirectAudio(config, body, remainingTimeoutMs(startedAt, timeoutSeconds), signal)
+        : await prepareDirectRequest(config, provider, "/audio/speech", body);
+    const { plan, requestBody, apiKey, protocol } = prepared;
     if (!protocol.readAudioPoll) throw new Error("当前协议不支持异步音频");
-    const created = await requestDirectJSON(protocol, plan.url, apiKey, plan.contentType, requestBody, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
+    const createProtocol = "createHeaders" in prepared && prepared.createHeaders ? { ...protocol, headers: { ...protocol.headers, ...prepared.createHeaders } } : protocol;
+    const created = await requestDirectJSON(createProtocol, plan.url, apiKey, plan.contentType, requestBody, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
     const id = protocol.readTaskId(created);
     if (!id) throw new Error(protocol.readError(created) || "音频接口没有返回任务 ID");
+    const pollURL = provider === "ucloud" ? `${plan.url}/${protocol.pollPath(id)}` : directPollURL(config, protocol, id);
     for (;;) {
         await delay(Math.min(DIRECT_IMAGE_POLL_INTERVAL_MS, remainingTimeoutMs(startedAt, timeoutSeconds)), signal);
-        const payload = await requestDirectJSON(protocol, directPollURL(config, protocol, id), apiKey, "", undefined, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
+        const payload = await requestDirectJSON(protocol, pollURL, apiKey, "", undefined, remainingTimeoutMs(startedAt, timeoutSeconds), signal);
         const result = protocol.readAudioPoll(payload);
         if (result.error) throw new Error(result.error);
         if (result.done && result.url) return { id, url: result.url };
@@ -134,7 +173,9 @@ async function prepareDirectRequest(config: AiConfig, provider: DirectAIProvider
         body: serialized.body,
     });
     if (plan.provider !== provider) throw new Error("前后端渠道识别结果不一致");
-    const protocol = directProtocolAdapters[provider];
+    const protocol = provider === "tokendance" && (plan.protocol === "kling:image-generation" || plan.protocol === "kling:long-image-generation")
+        ? tokenDanceKlingImageProtocol
+        : directProtocolAdapters[provider];
     const replaced = await uploadAndReplaceReferences(protocol, plan, serialized.references, channel.apiKey);
     const requestBody = plan.formData ? restoreDirectFormData(replaced) : replaced;
     return { plan, requestBody, apiKey: channel.apiKey, protocol };
@@ -272,7 +313,8 @@ async function uploadAndReplaceReferences(protocol: DirectProtocolAdapter, plan:
             return;
         }
         if (!spec && plan.provider === "tokendance" && reference.kind === "image") {
-            uploaded.set(reference.marker, plan.formData ? reference.file : await readFileAsDataUrl(reference.file));
+            const value = plan.formData ? reference.file : await readFileAsDataUrl(reference.file);
+            uploaded.set(reference.marker, typeof value === "string" && protocol === tokenDanceKlingImageProtocol ? value.slice(value.indexOf(",") + 1) : value);
             return;
         }
         if (!spec) throw new Error(`${plan.provider} 不支持上传本地${directReferenceKindName(reference.kind)}`);
@@ -340,7 +382,7 @@ function restoreDirectFormData(value: unknown) {
     return formData;
 }
 
-async function requestDirectJSON(protocol: DirectProtocolAdapter, url: string, apiKey: string, contentType: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal) {
+export async function requestDirectJSON(protocol: DirectRequestAuth & Pick<DirectProtocolAdapter, "headers" | "readError">, url: string, apiKey: string, contentType: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal) {
     const controller = new AbortController();
     const timeout = timeoutMs ? window.setTimeout(() => controller.abort(), timeoutMs) : 0;
     try {
@@ -367,7 +409,7 @@ async function requestDirectJSON(protocol: DirectProtocolAdapter, url: string, a
     }
 }
 
-function directAuthorization(protocol: DirectProtocolAdapter, apiKey: string) {
+function directAuthorization(protocol: DirectRequestAuth, apiKey: string) {
     if (protocol.authorization) return protocol.authorization(apiKey);
     return protocol.rawAuthorization ? apiKey : `Bearer ${apiKey}`;
 }
@@ -382,7 +424,7 @@ async function readDirectResponse(response: Response): Promise<unknown> {
     }
 }
 
-function directPollURL(config: AiConfig, protocol: DirectProtocolAdapter, taskId: string) {
+function directPollURL(config: AiConfig, protocol: Pick<DirectProtocolAdapter, "pollURL" | "pollPath">, taskId: string) {
     const channel = requireDirectChannel(config);
     if (protocol.pollURL) return protocol.pollURL(channel.baseUrl, taskId, config.model || config.videoModel);
     return buildApiUrl(channel.baseUrl, protocol.pollPath(taskId));

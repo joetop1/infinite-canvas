@@ -17,6 +17,7 @@ import { type CanvasTheme } from "@/lib/canvas-theme";
 import { COGVIDEOX3_DURATIONS, isAgnesVideoV25Model, isCogVideoX3Model, modelKey, SEEDANCE_25_FLASH, supportsVideoAudioGeneration, videoDurationOptionsForModel, videoModelProfile } from "@/lib/video-model-capabilities";
 import { grokVideoModeOptions, isAPIMartKlingV26Config, isAPIMartKlingV3Config, isKIEGrokVideoModel, isKIEKlingV3Config, klingV26DurationOptions, klingV26ModeOptions, klingV26RatioLabels, klingV26RatioOptions, klingV3DurationOptions, klingV3ModeOptions, normalizeKlingV26Ratio } from "@/services/api/protocols/kling-models";
 import { channelProtocolForConfig, type AiConfig } from "@/stores/use-config-store";
+import { useTranslationModelFields } from "@/stores/use-channel-translation-store";
 
 export { isAPIMartKlingV26Config, isAPIMartKlingV3Config, isAPIMartKlingMotionControlConfig, isKIEKlingV3Config, kieKlingOmniVariant, isKIEKlingMotionControlConfig, isKIEGrokVideoModel } from "@/services/api/protocols/kling-models";
 
@@ -55,6 +56,7 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
     const model = modelName || config.model || config.videoModel;
     const autodl = isAutoDLConfig(config, model);
     const { data: workflow } = useAutoDLWorkflow(config, model);
+    const translationFields = useTranslationModelFields(config, model, "video");
     const contract = modelMetadataForConfig(config, model)?.generation_contract;
     const protocol = channelProtocolForConfig({ ...config, model, videoModel: model });
     if (isSeedAudioVideoTranslation(model, protocol)) return (
@@ -92,24 +94,26 @@ export function VideoSettingsPanel({ config, modelName, onConfigChange, theme, s
 
     const grokMode = config.videoMode === "fun" || config.videoMode === "spicy" ? config.videoMode : "normal";
     const cogVideoX3 = isCogVideoX3Model(model);
-    const profile = videoModelProfile(model, channelProtocolForConfig({ ...config, model, videoModel: model }), modelMetadataForConfig(config, model));
+    const profile = videoModelProfile(model, protocol, modelMetadataForConfig(config, model));
     const seconds = autodl ? config.videoSeconds ?? "" : config.videoSeconds || "6";
     const durationRule = getAutoDLCapabilities(workflow)?.duration;
     const durationOptions = autodl && durationRule
         ? durationRange(Math.ceil(durationRule.min ?? 1), Math.floor(durationRule.max ?? 15))
-        : isMiniMaxH3Config(config, model)
-            ? durationRange(4, 15)
-            : isAgnesVideoV25Model(model)
-                ? durationRange(4, 12)
-                : cogVideoX3
-                    ? COGVIDEOX3_DURATIONS.map(Number)
-                    : profile?.durationOptions?.map(Number) || (profile ? durationRange(profile.minSeconds, profile.maxSeconds) : videoDurationOptionsForModel(model) || defaultDurationOptions);
+        : protocol === "ucloud"
+            ? durationRange(4, 30)
+            : isMiniMaxH3Config(config, model)
+                ? durationRange(4, 15)
+                : isAgnesVideoV25Model(model)
+                    ? durationRange(4, 12)
+                    : cogVideoX3
+                        ? COGVIDEOX3_DURATIONS.map(Number)
+                        : profile?.durationOptions?.map(Number) || (profile ? durationRange(profile.minSeconds, profile.maxSeconds) : videoDurationOptionsForModel(model) || defaultDurationOptions);
     const size = normalizeVideoSizeValue(config.size);
     const zoe = !autodl && modelKey(model) === "apimart-zoe";
     const zoeDraft = zoe && config.videoMode === "draft";
     const dimensions = readSizeDimensions(size);
     const resolution = zoeDraft ? "480" : normalizeVideoResolutionValue(config.vquality);
-    const audioGenerationEnabled = profile?.audioToggle ?? profile?.supportsAudio ?? supportsVideoAudioGeneration(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
+    const audioGenerationEnabled = profile?.audioToggle ?? profile?.supportsAudio ?? (supportsVideoAudioGeneration(model, protocol) || translationFields.includes("generateAudio"));
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
     const updateResolution = (value: string) => {
         if (zoeDraft) return;
@@ -315,14 +319,15 @@ function SeedanceVideoSettingsPanel({ config, modelName, onConfigChange, theme, 
     const seedance25 = modelId.includes("seedance-2-5") || modelId.includes("seedance2-5") || modelId.includes("sd2-5");
     const supportsDraft = seedance25 && !SEEDANCE_25_FLASH.test(modelId);
     const seedance20 = (modelId.includes("seedance-2-0") || modelId.includes("seedance2-0") || modelId === "bytedance-seedance-2") && !isSeedanceFastOrMiniModel(model);
-    const profile = videoModelProfile(model, channelProtocolForConfig({ ...config, model, videoModel: model }), modelMetadataForConfig(config, model));
+    const protocol = channelProtocolForConfig({ ...config, model, videoModel: model });
+    const profile = videoModelProfile(model, protocol, modelMetadataForConfig(config, model));
     const draft = supportsDraft && config.videoMode === "draft";
     const editableResolution = (seedance20 || seedance25) && !draft;
     const resolution = draft ? "480p" : editableResolution ? normalizeVideoResolutionValue(config.vquality) : normalizeSeedanceResolution(config.vquality, model);
     const ratio = normalizeSeedanceRatio(config.size);
     const maxSeconds = seedance25 ? 30 : 15;
     const watermark = boolConfig(config.videoWatermark, false);
-    const audioGenerationEnabled = profile?.audioToggle ?? profile?.supportsAudio ?? supportsVideoAudioGeneration(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
+    const audioGenerationEnabled = profile?.audioToggle ?? profile?.supportsAudio ?? supportsVideoAudioGeneration(model, protocol);
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
 
     return (

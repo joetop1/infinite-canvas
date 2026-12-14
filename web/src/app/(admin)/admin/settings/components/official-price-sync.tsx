@@ -12,7 +12,7 @@ import { officialPriceRuleError } from "../pricing-rules";
 const billingUnits: Record<string, string> = { seconds: "秒", second: "秒", video_second: "秒", image: "张", images: "张", request: "次", requests: "次" };
 const priceBatchSize = 10;
 
-export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost[], multiplier: number) => void }) {
+export function OfficialPriceSync() {
     const form = Form.useFormInstance<AdminSettings>();
     const token = useUserStore((state) => state.token);
     const { message } = App.useApp();
@@ -84,7 +84,6 @@ export function OfficialPriceSync({ onApply }: { onApply: (costs: AdminModelCost
             const appliedMultiplier = selectedRows.length && selectedRows.every((row) => row.inputVideoUsdPerSecond !== undefined) ? savedMultiplier : multiplier;
             form.setFieldValue(["public", "modelChannel", "modelCosts"], next);
             form.setFieldValue(["private", "pricingMultiplier"], appliedMultiplier);
-            onApply(next, appliedMultiplier);
             setOpen(false);
             message.success("已应用到表单，请点击页面顶部“保存设置”后生效");
         } catch (error) {

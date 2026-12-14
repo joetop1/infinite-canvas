@@ -80,6 +80,9 @@ export type CanvasNodeMetadata = {
     miniMaxTtsVoice?: string;
     miniMaxTtsFormat?: string;
     miniMaxTtsSpeed?: string;
+    ucloudTtsVoice?: string;
+    ucloudTtsLanguage?: string;
+    ucloudTtsSpeed?: string;
     mimoVoiceCloneAudioNodeId?: string;
     referenceAudioNodeId?: string;
     references?: string[];

@@ -26,6 +26,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { readMediaMetadata } from "@/lib/media-metadata";
 import { isMiniMaxH3Config } from "@/lib/minimax-video";
+import { createZip } from "@/lib/zip";
 import { ARK_SEEDANCE_REFERENCE_LIMITS, boolConfig, configuredVideoReferenceLimits, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
 import { configuredVideoContract, configuredVideoDuration, configuredVideoInputDurations, configuredVideoResolution, mediaContractReferenceError, motionTransferInputError, motionTransferUploadTypes, videoNeedsSource } from "@/lib/media-contract";
 import { omniReferenceLimits, selectVideoReferenceMode } from "@/lib/video-reference-mode";
@@ -38,6 +39,7 @@ import { stopCanvasTask } from "@/services/api/canvas-tasks";
 import { comfyOutputStorageKey, getWorkflowTask, isRetryableWorkflowError, submitWorkflowTask, workflowMediaSource } from "@/services/api/workflow-generation";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { channelProtocolForConfig, normalizeLocalChannels, useConfigStore, useEffectiveConfig, type AiConfig, type VideoElementItem, type VideoElementReference } from "@/stores/use-config-store";
+import { channelTranslationModelFields, useTranslationModelFields } from "@/stores/use-channel-translation-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
@@ -122,6 +124,7 @@ type VideoTaskRun = { id: string; controller: AbortController; backend?: Generat
 const WORKBENCH_LAYOUT_KEY = "infinite-canvas:video-workbench-layout";
 const ZOE_REFERENCE_LIMITS = { ...ARK_SEEDANCE_REFERENCE_LIMITS, maxDurationMs: SEEDANCE_REFERENCE_LIMITS.maxDurationMs };
 const MAGI2_REFERENCE_LIMITS = { ...SEEDANCE_REFERENCE_LIMITS, videos: 5, audios: 5 };
+const HAPPYWAN_REFERENCE_LIMITS = { ...ARK_SEEDANCE_REFERENCE_LIMITS, images: 50, videos: 10, audios: 10, maxDurationMs: 45_000, totalDurationMs: 45_000 };
 const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
 export default function VideoPage() {
     const { message } = App.useApp();
@@ -161,6 +164,7 @@ export default function VideoPage() {
     const [workbenchLayout, setWorkbenchLayoutState] = useState<WorkbenchLayout>("side");
     const [bottomSettingsCollapsed, setBottomSettingsCollapsed] = useState(true);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
+    const [promptDialogTarget, setPromptDialogTarget] = useState<"prompt" | "image" | "firstFrame" | "lastFrame">("prompt");
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [assetPickerTarget, setAssetPickerTarget] = useState<AssetPickerTarget>("general");
     const [elementPickerIndex, setElementPickerIndex] = useState(0);
@@ -179,13 +183,14 @@ export default function VideoPage() {
     const workflowSubmissionRef = useRef(0);
 
     const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const happyWan = !videoConfig.videoWorkflowRef && (modelKey(model) === "happywan" || modelKey(model) === "happywan-prime") && videoChannelProtocol(videoConfig, model) === "apimart";
     const videoTranslation = !videoConfig.videoWorkflowRef && isSeedAudioVideoTranslation(model, videoChannelProtocol(videoConfig, model));
     const gemini = videoConfig.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...videoConfig, model, videoModel: model }));
     const magi2 = !videoConfig.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(videoConfig, model) === "apimart";
     const contract = videoConfig.videoWorkflowRef ? undefined : modelMetadataForConfig(videoConfig, model)?.generation_contract;
     const motionTransfer = contract?.mode === "motion_transfer";
     const configuredLimits = configuredVideoReferenceLimits(contract);
-    const referenceLimits = configuredLimits ?? (videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
+    const referenceLimits = configuredLimits ?? (videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : happyWan ? HAPPYWAN_REFERENCE_LIMITS : magi2 ? MAGI2_REFERENCE_LIMITS : !videoConfig.videoWorkflowRef && modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "apimart" ? ZOE_REFERENCE_LIMITS
         : !videoConfig.videoWorkflowRef && channelProtocolForConfig({ ...videoConfig, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS);
     const autodl = !videoConfig.videoWorkflowRef && isAutoDLConfig(videoConfig, model);
     const { data: autodlWorkflow, error: autodlError } = useAutoDLWorkflow(videoConfig, model);
@@ -778,8 +783,9 @@ export default function VideoPage() {
                 return null;
             }
         }
+        const happyWan = (modelKey(modelValue) === "happywan" || modelKey(modelValue) === "happywan-prime") && videoChannelProtocol(configValue, modelValue) === "apimart";
         const magi2 = modelKey(modelValue) === "magi-2" && videoChannelProtocol(configValue, modelValue) === "apimart";
-        if (!metadata?.generation_contract?.mediaLimits && !gemini && !magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && !isAgnesVideoV25Model(modelValue)) {
+        if (!metadata?.generation_contract?.mediaLimits && !gemini && !happyWan && !magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && videoChannelProtocol(configValue, modelValue) !== "ucloud" && !isAgnesVideoV25Model(modelValue)) {
             const limits = channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "ark" && (modelKey(modelValue).includes("seedance-2-5") || modelKey(modelValue).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
             const videoReferenceError = seedanceVideoReferenceError(videoReferenceItems, limits);
             if (videoReferenceError) {
@@ -791,7 +797,8 @@ export default function VideoPage() {
             message.error("此Gemini端点不使用首尾帧，请先移除首尾帧设置");
             return null;
         }
-        const frameReferencesEnabled = !kling && supportsVideoFrameReferences(modelValue, channelProtocolForConfig({ ...configValue, model: modelValue }));
+        const translationFields = channelTranslationModelFields(configValue, modelValue, "video");
+        const frameReferencesEnabled = !kling && (supportsVideoFrameReferences(modelValue, channelProtocolForConfig({ ...configValue, model: modelValue })) || translationFields.includes("firstFrame") || translationFields.includes("lastFrame"));
         const normalizedConfig = buildVideoConfig({ ...configValue, videoNegativePrompt: currentNegativePrompt }, modelValue);
         if (geminiVideoUsesSourceDuration(modelValue) && videoReferenceItems[0]?.durationMs) normalizedConfig.videoSeconds = String(Math.ceil(videoReferenceItems[0].durationMs / 1000));
         if (omni === "reference-to-video" && videoReferenceItems.length) normalizedConfig.videoGenerateAudio = "false";
@@ -1088,7 +1095,7 @@ export default function VideoPage() {
         message.success("已加入我的素材");
     };
 
-    const insertPickedAsset = async (payload: InsertAssetPayload) => {
+    const insertPickedAsset = async (payload: InsertAssetPayload, target: AssetPickerTarget = assetPickerTarget) => {
         const insertImage = async () => {
             if (!referenceImageLimit) {
                 message.warning("当前模型不支持参考图");
@@ -1133,22 +1140,22 @@ export default function VideoPage() {
             setAudioReferences((value) => [...value, ...next].slice(0, referenceLimits.audios));
         };
 
-        if (assetPickerTarget === "element") {
+        if (target === "element") {
             const next = elementReferenceFromAsset(payload);
             if (!next) {
                 message.warning("请选择图片、视频或音频素材");
             } else {
                 updateElementReferences(elementPickerIndex, (value) => [...value, next]);
             }
-        } else if (assetPickerTarget === "firstFrame") {
+        } else if (target === "firstFrame") {
             insertFrame("first");
-        } else if (assetPickerTarget === "lastFrame") {
+        } else if (target === "lastFrame") {
             insertFrame("last");
-        } else if (assetPickerTarget === "image") {
+        } else if (target === "image") {
             await insertImage();
-        } else if (assetPickerTarget === "video") {
+        } else if (target === "video") {
             insertVideo();
-        } else if (assetPickerTarget === "audio") {
+        } else if (target === "audio") {
             insertAudio();
         } else if (payload.kind === "text") {
             setPrompt(payload.content);
@@ -1437,7 +1444,7 @@ export default function VideoPage() {
                                 onLayoutChange={setWorkbenchLayout}
                                 onPromptChange={setPrompt}
                                 onNegativePromptChange={(value) => { setNegativePrompt(value); updateConfig("videoNegativePrompt", value); }}
-                                onOpenPromptLibrary={() => setPromptDialogOpen(true)}
+                                onOpenPromptLibrary={(target = "prompt") => { setPromptDialogTarget(target); setPromptDialogOpen(true); }}
                                 onOpenAssetPicker={openAssetPicker}
                                 onPastePrompt={() => void pastePromptFromClipboard()}
                                 onClearPrompt={() => setPrompt("")}
@@ -1474,7 +1481,7 @@ export default function VideoPage() {
                             openConfigDialog={openConfigDialog}
                             onLayoutChange={setWorkbenchLayout}
                             onPromptChange={setPrompt}
-                            onOpenPromptLibrary={() => setPromptDialogOpen(true)}
+                            onOpenPromptLibrary={(target = "prompt") => { setPromptDialogTarget(target); setPromptDialogOpen(true); }}
                             onOpenAssetPicker={openAssetPicker}
                             onPastePrompt={() => void pastePromptFromClipboard()}
                             onClearPrompt={() => setPrompt("")}
@@ -1573,7 +1580,7 @@ export default function VideoPage() {
                             onLayoutChange={setWorkbenchLayout}
                             onPromptChange={setPrompt}
                             onNegativePromptChange={(value) => { setNegativePrompt(value); updateConfig("videoNegativePrompt", value); }}
-                            onOpenPromptLibrary={() => setPromptDialogOpen(true)}
+                            onOpenPromptLibrary={(target = "prompt") => { setPromptDialogTarget(target); setPromptDialogOpen(true); }}
                             onOpenAssetPicker={openAssetPicker}
                             onPastePrompt={() => void pastePromptFromClipboard()}
                             onClearPrompt={() => setPrompt("")}
@@ -1640,7 +1647,7 @@ export default function VideoPage() {
                     event.target.value = "";
                 }}
             />
-            <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
+            <PromptSelectDialog open={promptDialogOpen} mode={promptDialogTarget === "prompt" ? "prompt" : "image"} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} onSelectImage={(item) => { if (promptDialogTarget !== "prompt") void insertPickedAsset({ kind: "image", dataUrl: item.coverUrl.trim(), title: item.title, source: "library" }, promptDialogTarget); }} />
             <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
             <Modal title="删除生成记录" open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">
                 确定删除选中的 {selectedLogIds.length} 条生成记录吗？
@@ -1719,7 +1726,7 @@ function WorkbenchPanel({
     onLayoutChange: (layout: WorkbenchLayout) => void;
     onPromptChange: (value: string) => void;
     onNegativePromptChange?: (value: string) => void;
-    onOpenPromptLibrary: () => void;
+    onOpenPromptLibrary: (target?: "prompt" | "image" | "firstFrame" | "lastFrame") => void;
     onOpenAssetPicker: (target?: AssetPickerTarget) => void;
     onPastePrompt: () => void;
     onClearPrompt: () => void;
@@ -1740,6 +1747,8 @@ function WorkbenchPanel({
     bottomSettingsCollapsed?: boolean;
     setBottomSettingsCollapsed?: (value: boolean) => void;
 }) {
+    const rawTranslationFields = useTranslationModelFields(config, model, "video");
+    const translationFields = config.videoWorkflowRef ? [] : rawTranslationFields;
     const videoTranslation = !config.videoWorkflowRef && isSeedAudioVideoTranslation(model, videoChannelProtocol(config, model));
     const gemini = config.videoWorkflowRef ? undefined : geminiVideoOperation(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const omniLimits = omniReferenceLimits({ ...config, model, videoModel: model });
@@ -1747,7 +1756,7 @@ function WorkbenchPanel({
     const pickerUsesFrames = Boolean(omniLimits) && referenceMode === "frames";
     const pickerReferences = { hasImageReferences: pickerUsesFrames ? Boolean(firstFrame || lastFrame) : Boolean(references.length || (!omniLimits && (firstFrame || lastFrame))), hasVideoReferences: !pickerUsesFrames && videoReferences.length > 0, hasAudioReferences: !pickerUsesFrames && audioReferences.length > 0 };
     const configured = config.videoWorkflowRef ? undefined : configuredVideoContract(modelMetadataForConfig(config, model));
-    const frameReferencesEnabled = !configured && (!omniLimits || referenceMode === "frames") && (Boolean(config.videoWorkflowRef) || supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model })));
+    const frameReferencesEnabled = !configured && (!omniLimits || referenceMode === "frames") && (Boolean(config.videoWorkflowRef) || supportsVideoFrameReferences(model, channelProtocolForConfig({ ...config, model })) || translationFields.includes("firstFrame") || translationFields.includes("lastFrame"));
     const frameCount = frameReferencesEnabled ? Number(Boolean(firstFrame)) + Number(Boolean(lastFrame)) : 0;
     const templateInputImageCount = pickerUsesFrames ? frameCount : Math.min(references.length, 10) + frameCount;
     const modelCosts = useConfigStore((state) => state.publicSettings?.modelChannel.modelCosts);
@@ -1769,9 +1778,10 @@ function WorkbenchPanel({
         </span>
     ) : null;
     const referenceModeControl = omniLimits ? <div className="space-y-2"><div className="text-xs opacity-65">生成方式</div><div className="flex gap-2">{(["frames", "omni"] as const).map((mode) => <Button key={mode} type={referenceMode === mode ? "primary" : "default"} onClick={() => updateConfig("videoReferenceMode", mode)}>{mode === "omni" ? "全能参考" : "首尾帧"}</Button>)}</div><div className="text-xs opacity-65">{referenceMode === "omni" ? `最多 ${omniLimits.images} 张图片、${omniLimits.videos} 个视频、${omniLimits.audios} 个音频；首尾帧不参与生成。` : "指定首帧后生成；普通参考素材不参与生成。"}</div></div> : null;
+    const happyWan = !config.videoWorkflowRef && (modelKey(model) === "happywan" || modelKey(model) === "happywan-prime") && videoChannelProtocol(config, model) === "apimart";
     const magi2 = !config.videoWorkflowRef && modelKey(model) === "magi-2" && videoChannelProtocol(config, model) === "apimart";
     const configuredLimits = !config.videoWorkflowRef ? configuredVideoReferenceLimits(videoPolicy) : undefined;
-    const referenceLimits = configuredLimits ?? (videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
+    const referenceLimits = configuredLimits ?? (videoTranslation ? { ...SEEDANCE_REFERENCE_LIMITS, images: 0, videos: 1, audios: 0, videoMaxBytes: seedAudioTranslationMaxBytes } : gemini ? { ...SEEDANCE_REFERENCE_LIMITS, images: gemini === "reference-to-video" ? 10 : 0, videos: gemini === "reference-to-video" ? 3 : 1, audios: 0 } : happyWan ? HAPPYWAN_REFERENCE_LIMITS : magi2 ? MAGI2_REFERENCE_LIMITS : !config.videoWorkflowRef && ((modelKey(model) === "apimart-zoe" && channelProtocolForConfig({ ...config, model, videoModel: model }) === "apimart")
         || (channelProtocolForConfig({ ...config, model, videoModel: model }) === "ark" && (modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5")))) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS);
     const autodl = !config.videoWorkflowRef && isAutoDLConfig(config, model);
     const { data: autodlWorkflow } = useAutoDLWorkflow(config, model);
@@ -1780,7 +1790,7 @@ function WorkbenchPanel({
     const videoProtocol = channelProtocolForConfig({ ...config, model, videoModel: model });
     const videoProfile = !config.videoWorkflowRef ? videoModelProfile(model, videoProtocol, modelMetadataForConfig(config, model)) : null;
     const profileResolutionOptions = videoProfile ? videoResolutionOptions.filter((item) => videoProfile.resolutions.includes(item.value)) : null;
-    const audioGenerationEnabled = videoProfile?.supportsAudio ?? supportsVideoAudioGeneration(model, videoProtocol);
+    const audioGenerationEnabled = videoProfile?.audioToggle ?? videoProfile?.supportsAudio ?? (supportsVideoAudioGeneration(model, videoProtocol) || translationFields.includes("generateAudio"));
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
     const klingBottomConfig = config.videoWorkflowRef ? null : resolveKlingWorkbenchConfig(config, model);
     const klingBottomVariant = klingBottomConfig?.variant || "";
@@ -1844,7 +1854,7 @@ function WorkbenchPanel({
 
     if (layout === "bottom") {
         return (
-            <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-5 sm:bottom-7 sm:px-10 lg:px-16">
+            <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-5 sm:bottom-7 sm:px-10 md:left-[var(--app-sidebar-width,12rem)] lg:px-16">
                 <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-stone-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
                     <div className="flex flex-col gap-3">
                         <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
@@ -1863,7 +1873,7 @@ function WorkbenchPanel({
                             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                                 {videoTranslation || motionTransfer ? null : <>
                                     <Button title="清空输入" icon={<Trash2 className="size-4" />} onClick={onClearPrompt} />
-                                    <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPromptLibrary} />
+                                    <Button title="提示词库" icon={<BookOpen className="size-4" />} onClick={() => onOpenPromptLibrary("prompt")} />
                                 </>}
                                 <Button title="我的素材" icon={<FolderPlus className="size-4" />} onClick={() => onOpenAssetPicker(videoTranslation ? "video" : undefined)} />
                                 <Button title="参数配置" className={`lg:hidden ${!bottomSettingsCollapsed ? "!border-sky-500/30 !bg-sky-500/10 !text-sky-500" : ""}`} icon={<SlidersHorizontal className="size-4" />} onClick={() => setBottomSettingsCollapsed?.(!bottomSettingsCollapsed)} />
@@ -1902,7 +1912,7 @@ function WorkbenchPanel({
                                 <>
                                     <QuickSelect label="清晰度" value={normalizeVideoResolutionValue(config.vquality)} options={profileResolutionOptions || (isSeedanceVideoConfig(config) ? videoResolutionOptions.slice(0, 3) : videoResolutionOptions)} onChange={(value) => { updateConfig("vquality", value); updateConfig("size", videoSizeForResolution(value, config.size)); }} />
                                     <QuickSelect label="尺寸" value={videoSizeForResolution(config.vquality, config.size)} options={videoSizeOptions(config.vquality)} onChange={(value) => updateConfig("size", value)} />
-                                    {videoProfile?.durationOptions?.length ? <QuickSelect label="秒数" value={String(config.videoSeconds || videoProfile.minSeconds)} options={videoProfile.durationOptions.map((value) => ({ value, label: `${value} 秒` }))} onChange={(value) => updateConfig("videoSeconds", value)} /> : cogVideoX3 ? <QuickSelect label="秒数" value={normalizeCogVideoX3Duration(config.videoSeconds)} options={cogVideoX3DurationOptions} onChange={(value) => updateConfig("videoSeconds", value)} /> : falKlingV21 ? <QuickSelect label="秒数" value={normalizeFalKlingV21Duration(config.videoSeconds)} options={[{ value: "5", label: "5 秒" }, { value: "10", label: "10 秒" }]} onChange={(value) => updateConfig("videoSeconds", value)} /> : <QuickNumber label="秒数" value={autodl ? config.videoSeconds ?? "" : normalizeVideoSeconds(config.videoSeconds)} min={videoProfile?.minSeconds ?? 1} max={videoProfile?.maxSeconds ?? 30} onChange={(value) => updateConfig("videoSeconds", value)} clampOnChange={!autodl} normalizeOnBlur={autodl ? (value) => normalizeAutoDLDuration(value, autodlWorkflow) : undefined} />}
+                                    {videoProfile?.durationOptions?.length ? <QuickSelect label="秒数" value={String(config.videoSeconds || videoProfile.minSeconds)} options={videoProfile.durationOptions.map((value) => ({ value, label: `${value} 秒` }))} onChange={(value) => updateConfig("videoSeconds", value)} /> : cogVideoX3 ? <QuickSelect label="秒数" value={normalizeCogVideoX3Duration(config.videoSeconds)} options={cogVideoX3DurationOptions} onChange={(value) => updateConfig("videoSeconds", value)} /> : falKlingV21 ? <QuickSelect label="秒数" value={normalizeFalKlingV21Duration(config.videoSeconds)} options={[{ value: "5", label: "5 秒" }, { value: "10", label: "10 秒" }]} onChange={(value) => updateConfig("videoSeconds", value)} /> : <QuickNumber label="秒数" value={config.videoSeconds ?? ""} min={videoProfile?.minSeconds ?? -1} max={autodl ? undefined : videoProfile?.maxSeconds ?? (happyWan ? 45 : 30)} onChange={(value) => updateConfig("videoSeconds", value)} clampOnChange={Boolean(videoProfile) && !autodl} normalizeOnBlur={autodl ? (value) => normalizeAutoDLDuration(value, autodlWorkflow) : videoProfile ? undefined : (value) => normalizeVideoSeconds(value, happyWan ? 45 : 30)} />}
                                     {audioGenerationEnabled ? <QuickSwitch label="生成音频" checked={generateAudio} onChange={(checked) => updateConfig("videoGenerateAudio", String(checked))} /> : null}
                                     {motionControl ? <QuickSelect label="角色朝向参考" value={normalizeCharacterOrientation(config.videoCharacterOrientation)} options={characterOrientationOptions} onChange={(value) => updateConfig("videoCharacterOrientation", value)} /> : null}
                                 </>
@@ -1943,7 +1953,7 @@ function WorkbenchPanel({
                         <div className="flex flex-wrap gap-1">
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPastePrompt}>读取剪贴板</Button>
                             <Button size="small" icon={<Trash2 className="size-3.5" />} onClick={onClearPrompt}>清空</Button>
-                            <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={onOpenPromptLibrary}>提示词库</Button>
+                            <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={() => onOpenPromptLibrary("prompt")}>提示词库</Button>
                             <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onOpenAssetPicker()}>我的素材</Button>
                         </div>
                         <Input.TextArea value={prompt} disabled={gemini === "upscale"} maxLength={gemini ? 20000 : undefined} onChange={(event) => onPromptChange(event.target.value)} rows={6} placeholder={gemini === "upscale" ? "视频超分无需提示词，请添加原视频并选择目标分辨率" : "描述镜头运动、主体动作、场景氛围和画面风格"} />
@@ -1952,7 +1962,7 @@ function WorkbenchPanel({
                 {referenceModeControl}
                 {(!motionTransfer && frameReferencesEnabled) || ((configured || gemini || videoTranslation || motionTransfer) && (firstFrame || lastFrame)) ? (
                     <WorkbenchSection title={configured || gemini || videoTranslation || motionTransfer ? "请移除首尾帧" : "首尾帧"} count={[firstFrame, lastFrame].filter(Boolean).length}>
-                        <FrameReferenceStrip firstFrame={firstFrame} lastFrame={lastFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onRemoveFrame={onRemoveFrame} />
+                        <FrameReferenceStrip firstFrame={firstFrame} lastFrame={lastFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onOpenPromptLibrary={frameReferencesEnabled ? onOpenPromptLibrary : undefined} onRemoveFrame={onRemoveFrame} />
                     </WorkbenchSection>
                 ) : null}
                 {!omniLimits || referenceMode === "omni" ? <>
@@ -1964,6 +1974,7 @@ function WorkbenchPanel({
                             <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={onPasteReferences}>剪切板</Button>
                             <Button size="small" icon={<Upload className="size-3.5" />} onClick={onUploadReferences}>上传</Button>
                             <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onOpenAssetPicker("image")}>从素材库选择</Button>
+                            <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={() => onOpenPromptLibrary("image")}>从提示词库选择</Button>
                         </div>
                         <ReferenceImageStrip references={references} maxCount={referenceLimits.images} onRemoveReference={onRemoveReference} onMoveReference={onMoveReference} />
                     </div>
@@ -2030,12 +2041,12 @@ function WorkbenchSection({ title, count, children }: { title: string; count?: n
     );
 }
 
-function FrameReferenceStrip({ firstFrame, lastFrame, compact = false, onPasteFrame, onUploadFrame, onOpenAssetPicker, onRemoveFrame }: { firstFrame: ReferenceImage | null; lastFrame: ReferenceImage | null; compact?: boolean; onPasteFrame?: (slot: "first" | "last") => void; onUploadFrame: (slot: "first" | "last") => void; onOpenAssetPicker?: (target?: AssetPickerTarget) => void; onRemoveFrame: (slot: "first" | "last") => void }) {
+function FrameReferenceStrip({ firstFrame, lastFrame, compact = false, onPasteFrame, onUploadFrame, onOpenAssetPicker, onOpenPromptLibrary, onRemoveFrame }: { firstFrame: ReferenceImage | null; lastFrame: ReferenceImage | null; compact?: boolean; onPasteFrame?: (slot: "first" | "last") => void; onUploadFrame: (slot: "first" | "last") => void; onOpenAssetPicker?: (target?: AssetPickerTarget) => void; onOpenPromptLibrary?: (target?: "prompt" | "image" | "firstFrame" | "lastFrame") => void; onRemoveFrame: (slot: "first" | "last") => void }) {
     if (!compact) {
         return (
             <div className="space-y-2">
-                <FrameReferenceRow label="首帧" slot="first" reference={firstFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onRemoveFrame={onRemoveFrame} />
-                <FrameReferenceRow label="尾帧" slot="last" reference={lastFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onRemoveFrame={onRemoveFrame} />
+                <FrameReferenceRow label="首帧" slot="first" reference={firstFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onOpenPromptLibrary={onOpenPromptLibrary} onRemoveFrame={onRemoveFrame} />
+                <FrameReferenceRow label="尾帧" slot="last" reference={lastFrame} onPasteFrame={onPasteFrame} onUploadFrame={onUploadFrame} onOpenAssetPicker={onOpenAssetPicker} onOpenPromptLibrary={onOpenPromptLibrary} onRemoveFrame={onRemoveFrame} />
             </div>
         );
     }
@@ -2047,7 +2058,7 @@ function FrameReferenceStrip({ firstFrame, lastFrame, compact = false, onPasteFr
     );
 }
 
-function FrameReferenceRow({ label, slot, reference, onPasteFrame, onUploadFrame, onOpenAssetPicker, onRemoveFrame }: { label: string; slot: "first" | "last"; reference: ReferenceImage | null; onPasteFrame?: (slot: "first" | "last") => void; onUploadFrame: (slot: "first" | "last") => void; onOpenAssetPicker?: (target?: AssetPickerTarget) => void; onRemoveFrame: (slot: "first" | "last") => void }) {
+function FrameReferenceRow({ label, slot, reference, onPasteFrame, onUploadFrame, onOpenAssetPicker, onOpenPromptLibrary, onRemoveFrame }: { label: string; slot: "first" | "last"; reference: ReferenceImage | null; onPasteFrame?: (slot: "first" | "last") => void; onUploadFrame: (slot: "first" | "last") => void; onOpenAssetPicker?: (target?: AssetPickerTarget) => void; onOpenPromptLibrary?: (target?: "prompt" | "image" | "firstFrame" | "lastFrame") => void; onRemoveFrame: (slot: "first" | "last") => void }) {
     return (
         <div className="space-y-2 rounded-lg border border-dashed border-stone-300 p-2 dark:border-stone-700">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2056,6 +2067,7 @@ function FrameReferenceRow({ label, slot, reference, onPasteFrame, onUploadFrame
                     <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={() => onPasteFrame?.(slot)}>读取剪贴板</Button>
                     <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => onUploadFrame(slot)}>上传</Button>
                     <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onOpenAssetPicker?.(slot === "first" ? "firstFrame" : "lastFrame")}>从素材库选择</Button>
+                    {onOpenPromptLibrary && <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={() => onOpenPromptLibrary(slot === "first" ? "firstFrame" : "lastFrame")}>从提示词库选择</Button>}
                 </div>
             </div>
             <FrameReferenceSlot label={label} reference={reference} compact={false} onUpload={() => onUploadFrame(slot)} onRemove={() => onRemoveFrame(slot)} />
@@ -2199,7 +2211,7 @@ function QuickSelect({ label, value, options, onChange }: { label: string; value
     );
 }
 
-function QuickNumber({ label, value, min, max, onChange, clampOnChange = true, normalizeOnBlur }: { label: string; value: string; min: number; max: number; onChange: (value: string) => void; clampOnChange?: boolean; normalizeOnBlur?: (value: string) => string }) {
+function QuickNumber({ label, value, min, max, onChange, clampOnChange = true, normalizeOnBlur }: { label: string; value: string; min: number; max?: number; onChange: (value: string) => void; clampOnChange?: boolean; normalizeOnBlur?: (value: string) => string }) {
     return (
         <label className="grid gap-1 text-xs text-stone-500 dark:text-stone-400">
             {label}
@@ -2208,9 +2220,9 @@ function QuickNumber({ label, value, min, max, onChange, clampOnChange = true, n
     );
 }
 
-function clampQuickNumberValue(value: string, min: number, max: number) {
+function clampQuickNumberValue(value: string, min: number, max?: number) {
     const number = Math.floor(Number(value) || min);
-    return String(Math.max(min, Math.min(max, number)));
+    return String(max === undefined ? Math.max(min, number) : Math.max(min, Math.min(max, number)));
 }
 
 function KlingV26BottomSettings({ config, updateConfig, generateAudio, isKlingV3 }: { config: AiConfig; updateConfig: UpdateAiConfig; generateAudio: boolean; isKlingV3: boolean }) {
@@ -2326,6 +2338,7 @@ function ResultsPanel({
     onSaveAsset: (video: GeneratedVideo) => void;
     syncingVideoIds: string[];
 }) {
+    const { message } = App.useApp();
     const visibleResults = results.filter((result) => result.status !== "failed" || pendingCount > 0);
     const liveResultKeys = new Set(visibleResults.flatMap(videoResultIdentityKeys));
     const liveLogIds = new Set(visibleResults.flatMap((result) => [result.taskLogId, result.id]).filter((id): id is string => Boolean(id)));
@@ -2334,6 +2347,25 @@ function ResultsPanel({
     const allSelected = Boolean(visibleLogs.length) && visibleLogs.every((log) => selectedLogIds.includes(log.id));
     const selectedVideos = visibleLogs.flatMap((log) => selectedLogIds.includes(log.id) && log.video ? [log.video] : []);
     const toggleVisibleLogs = () => onSelectedLogIdsChange(allSelected ? selectedLogIds.filter((id) => !visibleLogs.some((log) => log.id === id)) : Array.from(new Set([...selectedLogIds, ...visibleLogs.map((log) => log.id)])));
+    const downloadSelectedVideos = async () => {
+        if (selectedVideos.length === 1) return onDownload(selectedVideos[0]);
+        const hide = message.loading("正在下载...", 0);
+        try {
+            const files = (
+                await Promise.all(
+                    selectedVideos.map(async (video, index) => {
+                        const blob = await downloadRemoteMedia(video.url).catch(() => null);
+                        return blob ? { name: `video-${index + 1}.mp4`, data: blob } : null;
+                    }),
+                )
+            ).filter((item): item is { name: string; data: Blob } => Boolean(item));
+            if (files.length) saveAs(await createZip(files), "生成视频.zip");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "视频下载失败");
+        } finally {
+            hide();
+        }
+    };
 
     return (
         <section className={`thin-scrollbar rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto lg:p-5 ${className}`}>
@@ -2347,7 +2379,7 @@ function ResultsPanel({
                 <div className="flex shrink-0 items-center gap-2">
                     <Button size="small" icon={<Plus className="size-3.5" />} onClick={onCreateSession}>新建</Button>
                     <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!visibleLogs.length} onClick={toggleVisibleLogs}>{allSelected ? "取消" : "全选"}</Button>
-                    <Button size="small" icon={<Download className="size-3.5" />} disabled={!selectedVideos.length} onClick={() => selectedVideos.forEach(onDownload)}>下载</Button>
+                    <Button size="small" icon={<Download className="size-3.5" />} disabled={!selectedVideos.length} onClick={() => void downloadSelectedVideos()}>下载</Button>
                     <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>删除</Button>
                 </div>
             </div>
@@ -3354,6 +3386,7 @@ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
     config = { ...config, videoChannelId: videoChannelId || config.videoChannelId, activeChannelId: videoChannelId || config.activeChannelId };
     if (isAutoDLConfig(config, model)) return { ...config, model, videoModel: model, activeChannelId: config.videoChannelId || config.activeChannelId };
     const seedance = isSeedanceVideoConfig({ ...config, model });
+    const happyWan = (modelKey(model) === "happywan" || modelKey(model) === "happywan-prime") && videoChannelProtocol(config, model) === "apimart";
     const cogVideoX3 = isCogVideoX3Model(model);
     const falKlingV21 = isFalKlingV21MasterModel(model, channelProtocolForConfig({ ...config, model, videoModel: model }));
     const klingV26 = isAPIMartKlingV26Config(config, model);
@@ -3370,7 +3403,7 @@ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
         videoChannelId,
         activeChannelId: videoChannelId,
         size: kling ? normalizeKlingV26Ratio(config.size) : seedance ? normalizeSeedanceRatio(config.size) : normalizeVideoSize(config.size),
-        videoSeconds: cogVideoX3 ? normalizeCogVideoX3Duration(config.videoSeconds) : falKlingV21 ? normalizeFalKlingV21Duration(config.videoSeconds) : klingV3 ? normalizeKlingV3Seconds(config.videoSeconds) : klingV26 ? normalizeKlingV26Seconds(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds),
+        videoSeconds: cogVideoX3 ? normalizeCogVideoX3Duration(config.videoSeconds) : falKlingV21 ? normalizeFalKlingV21Duration(config.videoSeconds) : klingV3 ? normalizeKlingV3Seconds(config.videoSeconds) : klingV26 ? normalizeKlingV26Seconds(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds, happyWan ? 45 : 30),
         videoMode: config.videoMode === "draft" && !SEEDANCE_25_FLASH.test(modelKey(model)) && (modelKey(model) === "apimart-zoe" || modelKey(model).includes("seedance-2-5") || modelKey(model).includes("seedance2-5") || modelKey(model).includes("sd2-5")) ? "draft" : videoMode,
         videoNegativePrompt: kieKlingV3 ? "" : config.videoNegativePrompt || "",
         videoMultiShot: klingV3 && kieKlingOmni !== "transformation" ? String(boolConfig(config.videoMultiShot, false)) : "false",
@@ -3562,10 +3595,10 @@ function normalizeKlingV3Seconds(value: string) {
     return String(Math.max(3, Math.min(15, seconds)));
 }
 
-function normalizeVideoSeconds(value: string) {
+function normalizeVideoSeconds(value: string, max: number) {
     if (String(value).trim() === "-1") return "-1";
     const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(1, Math.min(30, seconds)));
+    return String(Math.max(1, Math.min(max, seconds)));
 }
 
 function normalizeVideoSize(value: string) {

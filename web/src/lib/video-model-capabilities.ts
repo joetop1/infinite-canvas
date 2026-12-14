@@ -45,6 +45,7 @@ export function videoDurationOptionsForModel(modelName: string) {
     const model = modelKey(modelName);
     if (model === "apimart-zoe") return [-1, ...Array.from({ length: 27 }, (_, index) => index + 4)];
     if (model === "magi-2") return Array.from({ length: 27 }, (_, index) => index + 4);
+    if (model === "happywan" || model === "happywan-prime") return [-1, ...Array.from({ length: 44 }, (_, index) => index + 2)];
     if (model.includes("wan3")) return [-1, ...Array.from({ length: 29 }, (_, index) => index + 2)];
     if (model.includes("sora-2")) return [4, 8, 12, 16, 20];
     if (model.includes("veo3-1") || model.includes("veo-3-1")) return [4, 6, 8];
@@ -88,13 +89,14 @@ export function supportsVideoFrameReferences(modelName: string, protocol = "") {
         model === "kling-v2-5-turbo-image-to-video-pro" ||
         model === "minimax-h3-image-to-video" ||
         model === "minimax-h3" ||
+        model === "minimax-h3-lite" ||
         (model.includes("seedance-2-5") || model.includes("seedance2-5") || model.includes("sd2")) ||
         (model.includes("seedance-2-0") || model.includes("seedance2-0")) ||
         (model.includes("seedance-1-5") || model.includes("seedance1-5")) ||
         (model.includes("seedance-1-0") || model.includes("seedance1-0")) ||
         model === "happyhorse-1-1" ||
         (protocol === "tokendance" && model === "happyhorse-1-1-i2v") ||
-        (protocol === "apimart" && (isWan3VideoModel(model) || model === "magi-2" || model === "apimart-zoe" || model === "gemini-omni-1-2-flash-ext")) ||
+        (protocol === "apimart" && (isWan3VideoModel(model) || model === "happywan" || model === "happywan-prime" || model === "magi-2" || model === "apimart-zoe" || model === "gemini-omni-1-2-flash-ext")) ||
         (protocol === "tokendance" && [
             "happyhorse-1-0-i2v", "minimax-h3-max",
             "wan3-0-video", "wan3-0-video-prime",
@@ -116,6 +118,7 @@ export function supportsVideoAudioGeneration(modelName: string, protocol = "") {
     if (model.includes("motion-control")) return false;
     return (
         isCogVideoX3Model(model) ||
+        model === "happywan" || model === "happywan-prime" ||
         model === "magi-2" ||
         model === "apimart-zoe" ||
         model === "kling-2-6-text-to-video" ||

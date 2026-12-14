@@ -4,7 +4,9 @@ import { Fragment, useEffect, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
 import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
-import { AppTopNav } from "@/components/layout/app-top-nav";
+import { AnnouncementBanner } from "@/components/layout/announcement-banner";
+import { AppConfigModal } from "@/components/layout/app-config-modal";
+import { AppSidebar } from "@/components/layout/app-sidebar";
 import { fetchUserConfig } from "@/services/api/user-config";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -19,6 +21,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const canvasReady = useCanvasStore((state) => state.hydrated);
     const expectedScope = user ? `user:${encodeURIComponent(user.id)}` : "guest";
     const isCanvasPage = pathname === "/canvas" || pathname.startsWith("/canvas/");
+    const isCanvasEditor = /^\/canvas\/[^/]+/.test(pathname);
     const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 
     useEffect(() => {
@@ -42,12 +45,16 @@ export default function UserLayout({ children }: { children: ReactNode }) {
 
     return (
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
-            <AppTopNav />
-            <div className="min-h-0 flex-1 overflow-hidden">
-                {(isProtectedPage && (!isReady || !user)) || (isCanvasPage && (!isReady || !canvasReady || canvasScope !== expectedScope)) ? null : (
-                    <Fragment key={expectedScope}>{children}</Fragment>
-                )}
+            {!isCanvasEditor && <AnnouncementBanner />}
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+                {!isCanvasEditor && <AppSidebar />}
+                <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+                    {(isProtectedPage && (!isReady || !user)) || (isCanvasPage && (!isReady || !canvasReady || canvasScope !== expectedScope)) ? null : (
+                        <Fragment key={expectedScope}>{children}</Fragment>
+                    )}
+                </div>
             </div>
+            <AppConfigModal />
         </div>
     );
 }

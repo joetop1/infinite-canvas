@@ -12,6 +12,7 @@ import { selectVideoReferenceMode } from "@/lib/video-reference-mode";
 import { nanoid } from "nanoid";
 import { isOpenRouterBaseURL, openRouterVideoBody } from "./protocols/openrouter-video";
 import { newAPISeedanceVideoBody } from "./protocols/newapi-seedance-video";
+import { readUCloudError } from "./ucloud";
 import { WorkflowRequestError } from "./workflow-generation";
 import { BrowserParameterTranslation, findParameterTranslation, normalizeTranslationAspectRatio, translationBody, translationHeaders, translationMediaAddress, type MatchedTranslation, type TranslationInput, type TranslationResult } from "./channel-parameter-translation";
 
@@ -68,8 +69,8 @@ function aiVideoPollUrl(config: AiConfig, model: string, id: string) {
         const channel = localChannelForActiveModel(config);
         return geminiOperationUrl(channel?.baseUrl || config.baseUrl, id);
     }
-    if (!usesAccountProxy(config) && isMiniMaxH3Config(config, model)) {
-        return miniMaxApiUrl(config, `/v2/query/video_generation/${encodeURIComponent(id)}`);
+    if (!usesAccountProxy(config) && (isMiniMaxH3Config(config, model) || videoChannelProtocol(config, model) === "ucloud")) {
+        return miniMaxApiUrl(config, `${videoChannelProtocol(config, model) === "ucloud" ? "/minimax" : ""}/v2/query/video_generation/${encodeURIComponent(id)}`);
     }
     if (!usesAccountProxy(config) && isCogVideoX3Model(model)) {
         return aiApiUrl(config, `/async-result/${encodeURIComponent(id)}`);
@@ -232,8 +233,8 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         const channel = localChannelForActiveModel(config);
         const createUrl = !accountProxy && isGeminiConfig(config, model)
             ? geminiActionUrl(channel?.baseUrl || config.baseUrl, model, "predictLongRunning")
-            : !accountProxy && isMiniMaxH3Config(config, model)
-                ? miniMaxApiUrl(config, "/v2/video_generation")
+            : !accountProxy && (isMiniMaxH3Config(config, model) || videoChannelProtocol(config, model) === "ucloud")
+                ? miniMaxApiUrl(config, `${videoChannelProtocol(config, model) === "ucloud" ? "/minimax" : ""}/v2/video_generation`)
                 : aiApiUrl(config, !accountProxy && (isGrok2APIVideoConfig(config, model) || isCogVideoX3Model(model)) ? "/videos/generations" : "/videos");
         const requestBody = !accountProxy && body instanceof FormData && videoChannelProtocol(config, model) === "openai" && isOpenRouterBaseURL(channel?.baseUrl || config.baseUrl)
             ? await openRouterVideoBody(body)
@@ -672,7 +673,7 @@ async function createVideoRequestBody(config: AiConfig, model: string, prompt: s
     const size = normalizeVideoSize(config.size);
     if (isGeminiVideoModel(model) && isGeminiConfig(config, model)) return createGeminiVeoRequestBody(config, model, prompt, input);
     if (isGrok2APIVideoConfig(config, model)) return createGrok2APIVideoRequestBody(config, model, prompt, input);
-    if (isMiniMaxH3Config(config, model)) return createMiniMaxH3VideoRequestBody(config, model, prompt, input);
+    if (isMiniMaxH3Config(config, model) || videoChannelProtocol(config, model) === "ucloud") return createMiniMaxH3VideoRequestBody(config, model, prompt, input);
     if (isCogVideoX3Model(model)) return createCogVideoX3RequestBody(config, model, prompt, input);
     if (isAgnesVideoV25Model(model)) return createAgnesVideoV25RequestBody(config, model, prompt, input);
     if (isAgnesVideoModel(model)) {
@@ -747,6 +748,7 @@ async function createVideoRequestBody(config: AiConfig, model: string, prompt: s
     if (tokenDance || apimartWan3 || supportsVideoAudioGeneration(model)) body.append("video_generate_audio", String(boolConfig(config.videoGenerateAudio, false)));
     if (tokenDance) body.append("video_watermark", String(boolConfig(config.videoWatermark, false)));
     const imageReferenceLimit = kieKlingOmni === "text-to-video" ? 0 : kieKlingOmni === "reference-to-video" ? input.references.length : kieKlingOmni === "transformation" ? 4 : kling ? 2
+        : (modelKey(model) === "happywan" || modelKey(model) === "happywan-prime") && videoChannelProtocol(config, model) === "apimart" ? 50
         : modelKey(model) === "apimart-zoe" && videoChannelProtocol(config, model) === "apimart" ? ARK_SEEDANCE_REFERENCE_LIMITS.images : 10;
     const files = await Promise.all(input.references.slice(0, imageReferenceLimit).map(imageReferenceToFormValue));
     files.forEach((file) => body.append("input_reference[]", file));
@@ -792,10 +794,11 @@ async function createArkSeedanceVideoRequestBody(config: AiConfig, model: string
 }
 
 async function createMiniMaxH3VideoRequestBody(config: AiConfig, model: string, prompt: string, input: NormalizedVideoReferenceInput) {
+    const ucloud = videoChannelProtocol(config, model) === "ucloud";
     const hasFrames = Boolean(input.firstFrame || input.lastFrame);
     const hasReferences = Boolean(input.references.length || input.videoReferences.length || input.audioReferences.length);
     if (hasFrames && hasReferences) throw new VideoRequestError("MiniMax-H3 首尾帧不能与参考图片、视频或音频同时使用");
-    if (input.audioReferences.length && !input.references.length && !input.videoReferences.length) {
+    if (!ucloud && input.audioReferences.length && !input.references.length && !input.videoReferences.length) {
         throw new VideoRequestError("MiniMax-H3 参考音频需要同时提供参考图片或参考视频");
     }
 
@@ -819,11 +822,12 @@ async function createMiniMaxH3VideoRequestBody(config: AiConfig, model: string, 
     }
 
     const selectedRatio = normalizeMiniMaxH3Ratio(config.size);
+    const ucloudDuration = Math.floor(Number(config.videoSeconds) || 5);
     return {
         model,
         content,
-        resolution: normalizeMiniMaxH3Resolution(config.vquality),
-        duration: normalizeMiniMaxH3Duration(config.videoSeconds),
+        resolution: ucloud && config.vquality.trim().toLowerCase() === "4k" ? "4K" : normalizeMiniMaxH3Resolution(config.vquality),
+        duration: ucloud ? ucloudDuration : normalizeMiniMaxH3Duration(config.videoSeconds),
         ratio: hasFrames ? "adaptive" : !hasReferences && selectedRatio === "adaptive" ? "16:9" : selectedRatio,
     };
 }
@@ -1089,7 +1093,8 @@ function isGeminiOmniFlashVideoModel(model: string) {
 function normalizeVideoSecondsForModel(model: string, value: string) {
     const options = videoDurationOptionsForModel(model);
     if (options?.includes(-1) && value.trim() === "-1") return "-1";
-    const seconds = Number(normalizeVideoSeconds(value));
+    const max = options ? Math.max(...options) : 30;
+    const seconds = Math.max(1, Math.min(max, Math.floor(Number(value) || 6)));
     return options ? closestAllowedSeconds(seconds, options) : String(seconds);
 }
 
@@ -1139,18 +1144,25 @@ function unwrapVideoResponseForConfig(config: AiConfig, model: string, payload: 
     const data = (payload as ApiVideoEnvelope).data;
     if ((payload as VideoResponse).parameter_translation || data && !Array.isArray(data) && data.parameter_translation) return unwrapVideoResponse(payload);
     if (isGeminiVideoModel(model) && isGeminiConfig(config, model)) return normalizeGeminiVideoResponse(payload);
-    if (isMiniMaxH3Config(config, model)) {
+    if (isMiniMaxH3Config(config, model) || videoChannelProtocol(config, model) === "ucloud") {
+        const ucloud = videoChannelProtocol(config, model) === "ucloud";
         const root = payload as unknown as Record<string, unknown>;
         const task = root.task && typeof root.task === "object" ? root.task as Record<string, unknown> : null;
         if (task) {
             const content = task.content && typeof task.content === "object" ? task.content as Record<string, unknown> : {};
+            const failed = ucloud && ["failed", "cancelled", "blocked"].includes(firstString(task.status));
             return normalizeVideoResponse({
                 ...task,
                 task_id: firstString(task.id),
+                ...(failed ? { status: "failed", error: task.error || { message: firstString(task.error_message) || "UCloud 视频任务失败" } } : {}),
                 video_url: firstString(content.url, task.video_url),
                 seconds: task.duration == null ? undefined : String(task.duration),
                 size: firstString(task.resolution, task.size),
             });
+        }
+        if (ucloud && !isVideoEnvelope(payload)) {
+            const message = readUCloudError(payload);
+            if (message) throw new VideoRequestError(message, payload);
         }
     }
     return unwrapVideoResponse(payload);
@@ -1244,9 +1256,10 @@ function isVideoEnvelope(payload: ApiVideoResponse): payload is ApiVideoEnvelope
 
 function readAxiosError(error: unknown, fallback: string) {
     if (error instanceof VideoRequestError) return { message: error.message, detail: error.detail || error.stack || error.message };
-    if (axios.isAxiosError<{ error?: { message?: string }; msg?: string; code?: number }>(error)) {
+    if (axios.isAxiosError<{ error?: string | { message?: string }; msg?: string; Message?: string; code?: number }>(error)) {
         const responseData = error.response?.data;
-        return { message: responseData?.msg || responseData?.error?.message || (error.response?.status ? `${fallback}：${error.response.status}` : fallback), detail: responseData || error.message };
+        const message = typeof responseData?.error === "string" ? responseData.error : responseData?.error?.message;
+        return { message: responseData?.msg || message || responseData?.Message || (error.response?.status ? `${fallback}：${error.response.status}` : fallback), detail: responseData || error.message };
     }
     return { message: error instanceof Error ? error.message : fallback, detail: error instanceof Error ? error.stack || error.message : error };
 }

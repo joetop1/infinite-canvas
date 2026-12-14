@@ -67,7 +67,7 @@ function materialError(policy: AdminVideoModelPolicy) {
     return "";
 }
 
-export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (channels: AdminModelChannel[], costs?: AdminModelCost[]) => void; privateJsonMode: boolean }) {
+export function VideoPolicySettings({ onApply }: { onApply: (channels: AdminModelChannel[], costs?: AdminModelCost[]) => void }) {
     const form = Form.useFormInstance<AdminSettings>();
     const token = useUserStore((state) => state.token);
     const { message } = App.useApp();
@@ -159,8 +159,8 @@ export function VideoPolicySettings({ onApply, privateJsonMode }: { onApply: (ch
         <>
             <Button
                 className="mr-2"
-                disabled={!choices.length || privateJsonMode}
-                title={privateJsonMode ? "请先将私有配置切换为可视化编辑" : !choices.length ? "请先启用 Fal 渠道的统一模型适配" : undefined}
+                disabled={!choices.length}
+                title={!choices.length ? "请先启用 Fal 渠道的统一模型适配" : undefined}
                 onClick={() => {
                     selectChannel(choices[0]?.value);
                     setOpen(true);

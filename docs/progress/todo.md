@@ -9,7 +9,7 @@ description: 当前项目后续值得处理的事项
 
 - Casdoor Stripe 后台补核和官方回跳修复已移入 pending-test，需新订单实付及关闭付款页后的自动到账验收；退款／拒付、优惠套餐、兑换码和已有本地账号绑定仍待单独设计。
 
-- v0.8.5 integration is recorded in pending-test; keep prioritizing upstream UI/features and manually verify the retained custom integrations.
+- v0.8.6 合并记录已移入 pending-test。后续上游升级继续沿用新版布局和交互，并核对定制功能及已有配置。
 
 - 顶部公告管理及首页内容后台编辑已移入 pending-test，需验收发布后保存和首页展示；继续优先沿用上游布局与交互。
 
